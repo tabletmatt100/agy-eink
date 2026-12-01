@@ -590,11 +590,13 @@ RUN_RETENTION_SECONDS = 600
 class ChatRun:
     """Runs `agy` in a background thread so page refreshes/disconnects don't kill it."""
 
-    def __init__(self, cmd: list[str], cwd: str, conv_id: str = "") -> None:
+    def __init__(self, cmd: list[str], cwd: str, conv_id: str = "", initial_prompt: str = "") -> None:
         self.run_id = uuid.uuid4().hex
         self.cmd = cmd
         self.cwd = cwd
         self.conv_id = conv_id
+        self.initial_prompt = initial_prompt
+        self._title_triggered = False
         self.events: list[tuple[str, dict]] = []
         self.subscribers: set[queue.Queue] = set()
         self.lock = threading.Lock()
@@ -610,6 +612,32 @@ class ChatRun:
         self.conv_id = conv_id
         with RUNS_LOCK:
             RUNS_BY_CONV[conv_id] = self
+        if self.initial_prompt and not self._title_triggered:
+            self._title_triggered = True
+            FIRST_PROMPT_CACHE[conv_id] = self.initial_prompt
+            fallback_title = format_prompt_as_title(self.initial_prompt)
+            cached_short = get_cached_short_title(conv_id)
+            self._emit(
+                "title",
+                {
+                    "conversation_id": conv_id,
+                    "title": fallback_title,
+                    "short_title": cached_short,
+                },
+            )
+            if not cached_short:
+                request_short_title_async(
+                    conv_id,
+                    self.initial_prompt,
+                    on_done=lambda short: self._emit(
+                        "title",
+                        {
+                            "conversation_id": conv_id,
+                            "title": fallback_title,
+                            "short_title": short,
+                        },
+                    ),
+                )
 
     def _emit(self, event_name: str, payload: dict) -> None:
         item = (event_name, payload)
@@ -896,7 +924,9 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
             except ValueError:
                 limit = 50
             items = list_conversations(query=q, limit=limit)
-            self._send_json(200, {"conversations": items})
+            with SHORT_TITLES_LOCK:
+                pending = any(item["id"] in SHORT_TITLES_IN_FLIGHT for item in items[:24])
+            self._send_json(200, {"conversations": items, "short_titles_pending": pending})
             return
 
         if path.startswith("/conversations/"):
@@ -1024,7 +1054,7 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
         cmd.append(f"-p={effective_prompt}")
 
         cleanup_old_runs()
-        run = ChatRun(cmd=cmd, cwd=cwd, conv_id=conv_id)
+        run = ChatRun(cmd=cmd, cwd=cwd, conv_id=conv_id, initial_prompt="" if conv_id else prompt)
         run.start()
         self._stream_run(run)
 
