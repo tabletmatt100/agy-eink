@@ -561,9 +561,9 @@
 
     #prompt {
       flex: 1 1 auto;
-      min-height: 42px;
+      min-height: 36px;
       max-height: 140px;
-      padding: 9px 11px;
+      padding: 7px 10px;
       font-family: inherit;
       font-size: var(--font-size);
       line-height: 1.4;
@@ -579,9 +579,21 @@
     }
 
     #send-btn {
-      height: 42px;
-      min-width: 68px;
+      width: 36px;
+      height: 36px;
+      min-width: 36px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       border-radius: 4px;
+      flex-shrink: 0;
+    }
+
+    #send-btn svg {
+      width: 16px;
+      height: 16px;
+      display: block;
     }
   </style>
 </head>
@@ -629,7 +641,9 @@
 
     <form id="composer">
       <textarea id="prompt" rows="1" placeholder="Message agy..."></textarea>
-      <button id="send-btn" class="primary" type="submit">Send</button>
+      <button id="send-btn" class="primary" type="submit" aria-label="Send" title="Send">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
+      </button>
     </form>
   </div>
 
@@ -1108,9 +1122,14 @@
       return d.toTimeString().slice(0, 5);
     }
 
+    const ICON_SEND = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>';
+    const ICON_STOP = '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>';
+
     function setStreaming(active) {
       state.streaming = active;
-      els.sendBtn.textContent = active ? "Stop" : "Send";
+      els.sendBtn.innerHTML = active ? ICON_STOP : ICON_SEND;
+      els.sendBtn.setAttribute("aria-label", active ? "Stop" : "Send");
+      els.sendBtn.setAttribute("title", active ? "Stop" : "Send");
       els.prompt.disabled = active;
     }
 
