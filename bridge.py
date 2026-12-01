@@ -10,10 +10,16 @@ Usage:
 import argparse
 import json
 import os
+import queue
 import re
 import shutil
 import subprocess
 import sys
+import threading
+import time
+import uuid
+import urllib.error
+import urllib.request
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -22,6 +28,16 @@ from urllib.parse import parse_qs, urlparse
 APP_DIR = Path(__file__).resolve().parent
 DEFAULT_CWD = os.getcwd()
 BRAIN_DIR = Path.home() / ".gemini" / "antigravity-cli" / "brain"
+SHORT_TITLES_CACHE_PATH = Path.home() / ".cache" / "agy-eink-short-titles.json"
+SECRETS_PATH = Path.home() / ".secrets"
+GEMINI_MODELS = ("gemini-flash-lite-latest", "gemini-2.5-flash-lite", "gemini-flash-latest")
+UNTITLED_VALUES = {"", "(untitled)", "untitled"}
+
+SHORT_TITLES_LOCK = threading.Lock()
+SHORT_TITLES_CACHE: dict[str, dict[str, str]] = {}
+SHORT_TITLES_IN_FLIGHT: set[str] = set()
+SHORT_TITLES_SEMAPHORE = threading.Semaphore(3)
+FIRST_PROMPT_CACHE: dict[str, str] = {}
 
 CONV_LIST_RE = re.compile(
     r"^([0-9a-fA-F-]{36})\s+([0-9.]+\s+[A-Za-z]+)\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+(\S+)\s*(.*)$"
@@ -115,6 +131,179 @@ def search_transcript_snippet(conv_id: str, q_lower: str) -> str:
     return ""
 
 
+def is_untitled(title: str) -> bool:
+    t = (title or "").strip()
+    return t.lower() in UNTITLED_VALUES or t.startswith("[UI note:")
+
+
+def format_prompt_as_title(prompt: str) -> str:
+    cleaned = clean_user_text(prompt)
+    if not cleaned:
+        return ""
+    first_line = cleaned.splitlines()[0].strip()
+    return first_line[:80] + ("…" if len(first_line) > 80 else "")
+
+
+def _load_short_titles_cache() -> None:
+    if not SHORT_TITLES_CACHE_PATH.is_file():
+        return
+    try:
+        data = json.loads(SHORT_TITLES_CACHE_PATH.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            with SHORT_TITLES_LOCK:
+                for k, v in data.items():
+                    if isinstance(k, str) and isinstance(v, dict) and isinstance(v.get("short"), str) and v["short"].strip():
+                        SHORT_TITLES_CACHE[k] = {"short": v["short"].strip(), "source": str(v.get("source") or "")}
+    except Exception:
+        pass
+
+
+def _save_short_titles_cache() -> None:
+    try:
+        SHORT_TITLES_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with SHORT_TITLES_LOCK:
+            payload = json.dumps(SHORT_TITLES_CACHE, ensure_ascii=False, indent=2)
+        tmp = SHORT_TITLES_CACHE_PATH.with_suffix(".tmp")
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(tmp, SHORT_TITLES_CACHE_PATH)
+    except Exception:
+        pass
+
+
+def get_gemini_api_key() -> str:
+    key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+    if key:
+        return key
+    if SECRETS_PATH.is_file():
+        try:
+            for line in SECRETS_PATH.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line.startswith("export "):
+                    line = line[len("export "):].strip()
+                for var in ("GEMINI_API_KEY=", "GOOGLE_API_KEY="):
+                    if line.startswith(var):
+                        val = line[len(var):].strip()
+                        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                            val = val[1:-1]
+                        if val:
+                            return val
+        except Exception:
+            pass
+    return ""
+
+
+def _sanitize_short_title(raw: str) -> str:
+    if not raw:
+        return ""
+    line = ""
+    for part in raw.splitlines():
+        part = part.strip()
+        if part:
+            line = part
+            break
+    if not line:
+        return ""
+    line = re.sub(r"[*_`#\"'“”‘’]+", "", line)
+    line = re.sub(r"^[\-\u2022\d.\s:]+", "", line)
+    line = re.sub(r"[.!?:,;]+$", "", line).strip()
+    words = [w for w in line.split() if w][:2]
+    if not words:
+        return ""
+    result = " ".join(words)
+    if result == result.lower():
+        result = result.title()
+    return result[:24].strip()
+
+
+def generate_short_title_gemini(source_text: str) -> str:
+    api_key = get_gemini_api_key()
+    clean_src = clean_user_text(source_text)
+    if not api_key or not clean_src:
+        return ""
+    prompt_text = (
+        "Summarize this chat topic in 1 or 2 short words "
+        "(Title Case, plain text only, no quotes, no punctuation). "
+        "Examples: CSS Scrolling, Git Login, Math Proof, Termux Colors.\n\n"
+        f"Topic: {clean_src[:400]}"
+    )
+    body = json.dumps(
+        {
+            "contents": [{"parts": [{"text": prompt_text}]}],
+            "generationConfig": {"maxOutputTokens": 16, "temperature": 0.1},
+        }
+    ).encode("utf-8")
+
+    for model in GEMINI_MODELS:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            candidates = data.get("candidates") or []
+            if not candidates:
+                continue
+            parts = (candidates[0].get("content") or {}).get("parts") or []
+            raw_text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
+            short = _sanitize_short_title(raw_text)
+            if short:
+                return short
+        except Exception:
+            continue
+    return ""
+
+
+def get_cached_short_title(conv_id: str) -> str:
+    with SHORT_TITLES_LOCK:
+        entry = SHORT_TITLES_CACHE.get(conv_id)
+        return entry["short"] if entry else ""
+
+
+def request_short_title_async(conv_id: str, source_text: str, on_done=None) -> bool:
+    if not conv_id or not source_text or is_untitled(source_text):
+        return False
+    with SHORT_TITLES_LOCK:
+        existing = SHORT_TITLES_CACHE.get(conv_id)
+        if existing and existing.get("short"):
+            cached = existing["short"]
+            if on_done:
+                try:
+                    on_done(cached)
+                except Exception:
+                    pass
+            return False
+        if conv_id in SHORT_TITLES_IN_FLIGHT:
+            return True
+        if not get_gemini_api_key():
+            return False
+        SHORT_TITLES_IN_FLIGHT.add(conv_id)
+
+    def _worker() -> None:
+        short = ""
+        try:
+            with SHORT_TITLES_SEMAPHORE:
+                short = generate_short_title_gemini(source_text)
+            if short:
+                with SHORT_TITLES_LOCK:
+                    SHORT_TITLES_CACHE[conv_id] = {"short": short, "source": source_text[:120]}
+                _save_short_titles_cache()
+        finally:
+            with SHORT_TITLES_LOCK:
+                SHORT_TITLES_IN_FLIGHT.discard(conv_id)
+        if short and on_done:
+            try:
+                on_done(short)
+            except Exception:
+                pass
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return True
+
+
+_load_short_titles_cache()
+
+
 def list_conversations(query: str = "", limit: int = 50) -> list[dict]:
     items: list[dict] = []
     try:
@@ -130,10 +319,16 @@ def list_conversations(query: str = "", limit: int = 50) -> list[dict]:
                 continue
             conv_id, size, modified, status, title = m.groups()
             title = title.strip()
-            if not title or title.startswith("[UI note:"):
-                clean_title = extract_first_user_title(conv_id)
+            cached_prompt = FIRST_PROMPT_CACHE.get(conv_id, "")
+            if is_untitled(title):
+                clean_title = format_prompt_as_title(cached_prompt) if cached_prompt else ""
+                if not clean_title:
+                    clean_title = extract_first_user_title(conv_id)
                 if clean_title:
                     title = clean_title
+                else:
+                    title = ""
+            short_title = get_cached_short_title(conv_id)
             items.append(
                 {
                     "id": conv_id,
@@ -141,6 +336,7 @@ def list_conversations(query: str = "", limit: int = 50) -> list[dict]:
                     "modified": modified,
                     "status": status,
                     "title": title or conv_id[:8],
+                    "short_title": short_title,
                     "snippet": "",
                 }
             )
@@ -150,11 +346,21 @@ def list_conversations(query: str = "", limit: int = 50) -> list[dict]:
     # Most recently modified first
     items.sort(key=lambda x: x["modified"], reverse=True)
 
+    # Trigger background 1-2 word Gemini summaries for the most recent conversations
+    for item in items[:24]:
+        if not item["short_title"] and item["title"] != item["id"][:8] and not is_untitled(item["title"]):
+            src = FIRST_PROMPT_CACHE.get(item["id"]) or item["title"]
+            request_short_title_async(item["id"], src)
+
     q_lower = query.strip().lower()
     if q_lower:
         filtered: list[dict] = []
         for item in items:
-            if q_lower in item["title"].lower() or q_lower in item["id"].lower():
+            if (
+                q_lower in item["title"].lower()
+                or q_lower in (item.get("short_title") or "").lower()
+                or q_lower in item["id"].lower()
+            ):
                 filtered.append(item)
             else:
                 snippet = search_transcript_snippet(item["id"], q_lower)
@@ -375,6 +581,253 @@ def load_conversation(conv_id: str) -> dict | None:
     }
 
 
+RUNS_LOCK = threading.Lock()
+RUNS_BY_ID: dict[str, "ChatRun"] = {}
+RUNS_BY_CONV: dict[str, "ChatRun"] = {}
+RUN_RETENTION_SECONDS = 600
+
+
+class ChatRun:
+    """Runs `agy` in a background thread so page refreshes/disconnects don't kill it."""
+
+    def __init__(self, cmd: list[str], cwd: str, conv_id: str = "") -> None:
+        self.run_id = uuid.uuid4().hex
+        self.cmd = cmd
+        self.cwd = cwd
+        self.conv_id = conv_id
+        self.events: list[tuple[str, dict]] = []
+        self.subscribers: set[queue.Queue] = set()
+        self.lock = threading.Lock()
+        self.done = False
+        self.stopped = False
+        self.proc: subprocess.Popen | None = None
+        self.started_at = time.time()
+        self.finished_at: float | None = None
+
+    def _register_conv(self, conv_id: str) -> None:
+        if not conv_id:
+            return
+        self.conv_id = conv_id
+        with RUNS_LOCK:
+            RUNS_BY_CONV[conv_id] = self
+
+    def _emit(self, event_name: str, payload: dict) -> None:
+        item = (event_name, payload)
+        with self.lock:
+            self.events.append(item)
+            subs = list(self.subscribers)
+        for q in subs:
+            q.put(item)
+
+    def _finish(self) -> None:
+        with self.lock:
+            self.done = True
+            self.finished_at = time.time()
+            subs = list(self.subscribers)
+        for q in subs:
+            q.put(None)
+
+    def subscribe(self, after_index: int = 0) -> tuple[list[tuple[str, dict]], queue.Queue | None]:
+        with self.lock:
+            backlog = list(self.events[after_index:])
+            if self.done:
+                return backlog, None
+            q: queue.Queue = queue.Queue()
+            self.subscribers.add(q)
+            return backlog, q
+
+    def unsubscribe(self, q: queue.Queue | None) -> None:
+        if q is None:
+            return
+        with self.lock:
+            self.subscribers.discard(q)
+
+    def stop(self) -> bool:
+        with self.lock:
+            if self.done:
+                return False
+            self.stopped = True
+            proc = self.proc
+        if proc and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+
+            def _force_kill() -> None:
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+
+            threading.Thread(target=_force_kill, daemon=True).start()
+        return True
+
+    def start(self) -> None:
+        with RUNS_LOCK:
+            RUNS_BY_ID[self.run_id] = self
+            if self.conv_id:
+                RUNS_BY_CONV[self.conv_id] = self
+        threading.Thread(target=self._worker, daemon=True).start()
+
+    def _worker(self) -> None:
+        self._emit("run", {"run_id": self.run_id, "conversation_id": self.conv_id})
+        seen_thinking_steps = {idx for idx, _ in read_transcript_thoughts(self.conv_id)} if self.conv_id else set()
+        native_thinking_steps: set[int] = set()
+        result_payload: dict | None = None
+
+        def emit_new_transcript_thoughts() -> None:
+            if not self.conv_id:
+                return
+            for idx, thought in read_transcript_thoughts(self.conv_id):
+                if idx in seen_thinking_steps or idx in native_thinking_steps:
+                    continue
+                seen_thinking_steps.add(idx)
+                self._emit(
+                    "step",
+                    {
+                        "conversation_id": self.conv_id,
+                        "step_index": idx,
+                        "step_type": "thinking",
+                        "state": "DONE",
+                        "text_delta": "",
+                        "thinking_delta": thought,
+                        "tool_name": "",
+                        "tool_info": None,
+                        "duration_seconds": None,
+                    },
+                )
+
+        proc = None
+        try:
+            proc = subprocess.Popen(
+                self.cmd,
+                cwd=self.cwd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+            )
+            with self.lock:
+                self.proc = proc
+                already_stopped = self.stopped
+            if already_stopped and proc.poll() is None:
+                proc.terminate()
+
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                line = line.strip()
+                if not line or not line.startswith("{"):
+                    continue
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+
+                ev = obj.get("event", "")
+                if ev == "init":
+                    cid = obj.get("conversation_id", "")
+                    if cid:
+                        self._register_conv(cid)
+                    self._emit("init", {"conversation_id": self.conv_id, "run_id": self.run_id})
+                elif ev == "step_update":
+                    su = obj.get("step_update") or {}
+                    cid = su.get("conversation_id", "")
+                    if cid:
+                        self._register_conv(cid)
+                    if su.get("thinking_delta") and su.get("step_index") is not None:
+                        native_thinking_steps.add(int(su["step_index"]))
+                    payload = {
+                        "conversation_id": cid or self.conv_id,
+                        "step_index": su.get("step_index"),
+                        "step_type": su.get("step_type", ""),
+                        "state": su.get("state", ""),
+                        "text_delta": su.get("text_delta", ""),
+                        "thinking_delta": su.get("thinking_delta", ""),
+                        "tool_name": su.get("tool_name", ""),
+                        "tool_info": su.get("tool_info"),
+                        "duration_seconds": su.get("duration_seconds"),
+                    }
+                    self._emit("step", payload)
+                    if su.get("state") == "DONE" or su.get("step_type") == "tool":
+                        emit_new_transcript_thoughts()
+                elif ev == "result":
+                    res = obj.get("result") or {}
+                    cid = res.get("conversation_id", "")
+                    if cid:
+                        self._register_conv(cid)
+                    result_payload = {
+                        "conversation_id": cid or self.conv_id,
+                        "status": res.get("status", ""),
+                        "response": res.get("response", ""),
+                        "duration_seconds": res.get("duration_seconds"),
+                    }
+
+            rc = proc.wait()
+            emit_new_transcript_thoughts()
+            if self.stopped:
+                self._emit("stopped", {"run_id": self.run_id, "conversation_id": self.conv_id})
+            else:
+                if result_payload is not None:
+                    self._emit("done", result_payload)
+                if rc != 0:
+                    stderr_text = proc.stderr.read().strip() if proc.stderr else ""
+                    self._emit("error", {"error": stderr_text or f"agy exited with code {rc}"})
+        except FileNotFoundError:
+            self._emit("error", {"error": "`agy` binary not found in PATH"})
+        except Exception as exc:
+            self._emit("error", {"error": str(exc)})
+        finally:
+            self._finish()
+
+
+def cleanup_old_runs() -> None:
+    now = time.time()
+    with RUNS_LOCK:
+        stale_ids = [
+            rid
+            for rid, r in RUNS_BY_ID.items()
+            if r.done and r.finished_at and (now - r.finished_at) > RUN_RETENTION_SECONDS
+        ]
+        for rid in stale_ids:
+            r = RUNS_BY_ID.pop(rid, None)
+            if r and r.conv_id and RUNS_BY_CONV.get(r.conv_id) is r:
+                RUNS_BY_CONV.pop(r.conv_id, None)
+
+
+def get_run(ident: str) -> ChatRun | None:
+    if not ident:
+        return None
+    with RUNS_LOCK:
+        return RUNS_BY_ID.get(ident) or RUNS_BY_CONV.get(ident)
+
+
+def get_active_run_for_conv(conv_id: str) -> ChatRun | None:
+    if not conv_id:
+        return None
+    with RUNS_LOCK:
+        r = RUNS_BY_CONV.get(conv_id)
+        if r and not r.done:
+            return r
+    return None
+
+
+def list_active_runs() -> list[dict]:
+    with RUNS_LOCK:
+        return [
+            {
+                "run_id": r.run_id,
+                "conversation_id": r.conv_id,
+                "running": not r.done,
+            }
+            for r in RUNS_BY_ID.values()
+            if not r.done
+        ]
+
+
 def send_cors_headers(handler: BaseHTTPRequestHandler) -> None:
     origin = handler.headers.get("Origin") or "*"
     handler.send_header("Access-Control-Allow-Origin", origin)
@@ -417,8 +870,22 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
                     "ok": True,
                     "agy": bool(shutil.which("agy")),
                     "cwd": self.default_cwd,
+                    "active_runs": list_active_runs(),
                 },
             )
+            return
+
+        if path == "/runs":
+            self._send_json(200, {"runs": list_active_runs()})
+            return
+
+        if path.startswith("/runs/") and path.endswith("/stream"):
+            ident = path[len("/runs/") : -len("/stream")].strip("/")
+            run = get_run(ident)
+            if run is None:
+                self._send_json(404, {"error": "Run not found"})
+                return
+            self._stream_run(run)
             return
 
         if path == "/conversations":
@@ -438,6 +905,8 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
             if conv is None:
                 self._send_json(404, {"error": "Conversation not found"})
                 return
+            active_run = get_active_run_for_conv(conv_id)
+            conv["active_run_id"] = active_run.run_id if active_run else ""
             self._send_json(200, conv)
             return
 
@@ -455,8 +924,61 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
 
         self._send_json(404, {"error": "Not found"})
 
+    def _stream_run(self, run: ChatRun) -> None:
+        self.send_response(200)
+        send_cors_headers(self)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        def write_event(event_name: str, payload: dict) -> bool:
+            chunk = f"event: {event_name}\ndata: {json.dumps(payload)}\n\n".encode("utf-8")
+            try:
+                self.wfile.write(chunk)
+                self.wfile.flush()
+                return True
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                return False
+
+        backlog, q = run.subscribe(0)
+        try:
+            for ev_name, payload in backlog:
+                if not write_event(ev_name, payload):
+                    return
+            if q is None:
+                return
+            while True:
+                try:
+                    item = q.get(timeout=15)
+                except queue.Empty:
+                    try:
+                        self.wfile.write(b": keepalive\n\n")
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        return
+                    continue
+                if item is None:
+                    return
+                ev_name, payload = item
+                if not write_event(ev_name, payload):
+                    return
+        finally:
+            run.unsubscribe(q)
+
     def do_POST(self) -> None:
         path = urlparse(self.path).path
+
+        if path.startswith("/runs/") and path.endswith("/stop"):
+            ident = path[len("/runs/") : -len("/stop")].strip("/")
+            run = get_run(ident)
+            if run is None:
+                self._send_json(404, {"error": "Run not found"})
+                return
+            stopped = run.stop()
+            self._send_json(200, {"ok": True, "stopped": stopped, "run_id": run.run_id})
+            return
+
         if path != "/chat":
             self._send_json(404, {"error": "Not found"})
             return
@@ -501,131 +1023,10 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
             )
         cmd.append(f"-p={effective_prompt}")
 
-        self.send_response(200)
-        send_cors_headers(self)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("Connection", "close")
-        self.end_headers()
-
-        def emit(event_name: str, payload: dict) -> bool:
-            chunk = f"event: {event_name}\ndata: {json.dumps(payload)}\n\n".encode("utf-8")
-            try:
-                self.wfile.write(chunk)
-                self.wfile.flush()
-                return True
-            except (BrokenPipeError, ConnectionResetError, OSError):
-                return False
-
-        active_conv_id = conv_id
-        seen_thinking_steps = {idx for idx, _ in read_transcript_thoughts(conv_id)} if conv_id else set()
-        native_thinking_steps: set[int] = set()
-        result_payload: dict | None = None
-
-        def emit_new_transcript_thoughts() -> bool:
-            if not active_conv_id:
-                return True
-            for idx, thought in read_transcript_thoughts(active_conv_id):
-                if idx in seen_thinking_steps or idx in native_thinking_steps:
-                    continue
-                seen_thinking_steps.add(idx)
-                if not emit(
-                    "step",
-                    {
-                        "conversation_id": active_conv_id,
-                        "step_index": idx,
-                        "step_type": "thinking",
-                        "state": "DONE",
-                        "text_delta": "",
-                        "thinking_delta": thought,
-                        "tool_name": "",
-                        "tool_info": None,
-                        "duration_seconds": None,
-                    },
-                ):
-                    return False
-            return True
-
-        proc = None
-        try:
-            proc = subprocess.Popen(
-                cmd,
-                cwd=cwd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                bufsize=1,
-            )
-
-            assert proc.stdout is not None
-            for line in proc.stdout:
-                line = line.strip()
-                if not line:
-                    continue
-                if not line.startswith("{"):
-                    continue
-                try:
-                    obj = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-
-                ev = obj.get("event", "")
-                if ev == "init":
-                    if obj.get("conversation_id"):
-                        active_conv_id = obj["conversation_id"]
-                    if not emit("init", {"conversation_id": active_conv_id}):
-                        break
-                elif ev == "step_update":
-                    su = obj.get("step_update") or {}
-                    if su.get("conversation_id"):
-                        active_conv_id = su["conversation_id"]
-                    if su.get("thinking_delta") and su.get("step_index") is not None:
-                        native_thinking_steps.add(int(su["step_index"]))
-                    payload = {
-                        "conversation_id": su.get("conversation_id", "") or active_conv_id,
-                        "step_index": su.get("step_index"),
-                        "step_type": su.get("step_type", ""),
-                        "state": su.get("state", ""),
-                        "text_delta": su.get("text_delta", ""),
-                        "thinking_delta": su.get("thinking_delta", ""),
-                        "tool_name": su.get("tool_name", ""),
-                        "tool_info": su.get("tool_info"),
-                        "duration_seconds": su.get("duration_seconds"),
-                    }
-                    if not emit("step", payload):
-                        break
-                    if su.get("state") == "DONE" or su.get("step_type") == "tool":
-                        if not emit_new_transcript_thoughts():
-                            break
-                elif ev == "result":
-                    res = obj.get("result") or {}
-                    if res.get("conversation_id"):
-                        active_conv_id = res["conversation_id"]
-                    result_payload = {
-                        "conversation_id": res.get("conversation_id", "") or active_conv_id,
-                        "status": res.get("status", ""),
-                        "response": res.get("response", ""),
-                        "duration_seconds": res.get("duration_seconds"),
-                    }
-
-            rc = proc.wait()
-            emit_new_transcript_thoughts()
-            if result_payload is not None:
-                emit("done", result_payload)
-            if rc != 0:
-                stderr_text = proc.stderr.read().strip() if proc.stderr else ""
-                emit("error", {"error": stderr_text or f"agy exited with code {rc}"})
-        except FileNotFoundError:
-            emit("error", {"error": "`agy` binary not found in PATH"})
-        except Exception as exc:
-            emit("error", {"error": str(exc)})
-        finally:
-            if proc and proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
+        cleanup_old_runs()
+        run = ChatRun(cmd=cmd, cwd=cwd, conv_id=conv_id)
+        run.start()
+        self._stream_run(run)
 
 
 def main() -> None:

@@ -1172,6 +1172,7 @@
       bridge: "agy_eink_bridge_url",
       cwd: "agy_eink_cwd",
       convId: "agy_eink_conv_id",
+      activeRun: "agy_eink_active_run",
       history: "agy_eink_history",
       convosCache: "agy_eink_convos_cache",
       size: "agy_eink_size",
@@ -1217,8 +1218,34 @@
       collapsedMsgs: new WeakSet(),
       streaming: false,
       activeStreams: new Map(),
+      serverActiveRuns: new Map(),
       currentSession: null
     };
+
+    function getSavedActiveRun() {
+      try {
+        const raw = localStorage.getItem(LS_KEYS.activeRun);
+        return raw ? JSON.parse(raw) : null;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function saveActiveRun(runId, convId) {
+      if (!runId) return;
+      try {
+        localStorage.setItem(LS_KEYS.activeRun, JSON.stringify({ runId, convId: convId || "" }));
+      } catch (_) {}
+    }
+
+    function clearActiveRun(runId) {
+      try {
+        const saved = getSavedActiveRun();
+        if (!runId || !saved || saved.runId === runId) {
+          localStorage.removeItem(LS_KEYS.activeRun);
+        }
+      } catch (_) {}
+    }
 
     try {
       const cachedConvos = JSON.parse(localStorage.getItem(LS_KEYS.convosCache) || "[]");
@@ -1897,7 +1924,44 @@
         if (data.ok) {
           els.errorDot.classList.remove("show");
           els.offlineBanner.classList.remove("show");
+          const runs = Array.isArray(data.active_runs) ? data.active_runs : [];
+          state.serverActiveRuns.clear();
+          for (const r of runs) {
+            if (r && r.conversation_id && r.run_id) {
+              state.serverActiveRuns.set(r.conversation_id, r.run_id);
+            }
+          }
+          renderRecentConvos();
+          renderSidebarList();
           loadAllConversations();
+
+          if (!state.streaming) {
+            const savedRun = getSavedActiveRun();
+            let match = null;
+            if (state.convId) {
+              match = runs.find((r) => r.conversation_id === state.convId);
+            }
+            if (!match && savedRun && savedRun.runId) {
+              match = runs.find((r) => r.run_id === savedRun.runId);
+            }
+            if (match) {
+              attachToRun(match.run_id, match.conversation_id || state.convId);
+            } else if (savedRun && savedRun.runId && !state.convId) {
+              attachToRun(savedRun.runId, savedRun.convId || "");
+            } else {
+              if (savedRun) clearActiveRun();
+              const last = state.history[state.history.length - 1];
+              if (
+                state.convId &&
+                last &&
+                last.role === "assistant" &&
+                (last.status || !(last.text || "").trim()) &&
+                !last.error
+              ) {
+                loadConversationById(state.convId);
+              }
+            }
+          }
           return true;
         }
       } catch (_) {}
@@ -2008,7 +2072,7 @@
     let pendingSessionSeq = 0;
 
     function isConvStreaming(convId) {
-      return Boolean(convId && state.activeStreams.has(convId));
+      return Boolean(convId && (state.activeStreams.has(convId) || state.serverActiveRuns.has(convId)));
     }
 
     function detachCurrentSession() {
@@ -2024,61 +2088,23 @@
       session.bindDom();
     }
 
-    async function sendPrompt(text, retryBotIndex = -1) {
-      const targetHistory = state.history;
-      let botMsg;
-      let botIdx;
-      const isRetry =
-        retryBotIndex >= 0 &&
-        targetHistory[retryBotIndex] &&
-        targetHistory[retryBotIndex].role === "assistant";
-
-      if (isRetry) {
-        botIdx = retryBotIndex;
-        botMsg = targetHistory[botIdx];
-        state.collapsedMsgs.delete(botMsg);
-        botMsg.text = "";
-        botMsg.thinking = "";
-        botMsg.time = nowTime();
-        botMsg.duration = "";
-        botMsg.tools = [];
-        botMsg.status = "thinking";
-        botMsg.error = "";
-        const pages = getPages();
-        const foundPage = pages.findIndex((p) => p.includes(botMsg));
-        if (foundPage >= 0) state.pageIndex = foundPage;
-      } else {
-        const last = targetHistory[targetHistory.length - 1];
-        const prev = targetHistory[targetHistory.length - 2];
-        if (last && last.role === "assistant" && !(last.text || "").trim() && prev && prev.role === "user") {
-          // Previous turn had no LLM text response: merge user message and carry over tool calls
-          prev.text = joinUserText(prev.text, text);
-          botMsg = last;
-          botMsg.time = nowTime();
-          botMsg.duration = "";
-          botMsg.status = "thinking";
-          botMsg.error = "";
-          if (typeof botMsg.thinking !== "string") botMsg.thinking = "";
-          if (!Array.isArray(botMsg.tools)) botMsg.tools = [];
-          botIdx = targetHistory.length - 1;
-        } else if (last && last.role === "user") {
-          last.text = joinUserText(last.text, text);
-          botMsg = { role: "assistant", text: "", thinking: "", time: nowTime(), duration: "", tools: [], status: "thinking", error: "" };
-          targetHistory.push(botMsg);
-          botIdx = targetHistory.length - 1;
-        } else {
-          const userMsg = { role: "user", text, time: nowTime() };
-          botMsg = { role: "assistant", text: "", thinking: "", time: nowTime(), duration: "", tools: [], status: "thinking", error: "" };
-          targetHistory.push(userMsg, botMsg);
-          botIdx = targetHistory.length - 1;
-        }
-        state.pageIndex = Math.max(0, getPages().length - 1);
+    function stopSession(session) {
+      if (!session) return;
+      const ident = session.runId || session.convId;
+      if (ident) {
+        const base = state.bridgeUrl.replace(/\/+$/, "");
+        fetch(`${base}/runs/${encodeURIComponent(ident)}/stop`, { method: "POST" }).catch(() => {});
       }
+      if (session.abortController) {
+        session.abortController.abort();
+      }
+    }
 
-      const initialConvId = state.convId || "";
+    async function runStreamSession({ targetHistory, botMsg, botIdx, initialConvId, initialRunId, url, fetchOptions }) {
       const session = {
         key: initialConvId || ("__pending_" + (++pendingSessionSeq)),
-        convId: initialConvId,
+        convId: initialConvId || "",
+        runId: initialRunId || "",
         history: targetHistory,
         botMsg,
         botIdx,
@@ -2315,6 +2341,10 @@
         session.key = newConvId;
         session.convId = newConvId;
         state.activeStreams.set(session.key, session);
+        if (session.runId) {
+          state.serverActiveRuns.set(newConvId, session.runId);
+          saveActiveRun(session.runId, newConvId);
+        }
         if (isAttached()) {
           state.convId = newConvId;
           saveHistory();
@@ -2372,6 +2402,10 @@
       };
 
       state.activeStreams.set(session.key, session);
+      if (session.runId) {
+        saveActiveRun(session.runId, session.convId);
+        if (session.convId) state.serverActiveRuns.set(session.convId, session.runId);
+      }
       saveHistory();
       detachCurrentSession();
       state.currentSession = session;
@@ -2381,19 +2415,19 @@
       renderSidebarList();
       updateStatus("thinking", true);
 
-      const url = state.bridgeUrl.replace(/\/+$/, "") + "/chat";
+      let missingRun404 = false;
       try {
         const res = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            prompt: text,
-            conversation_id: initialConvId,
-            cwd: state.cwd
-          }),
+          ...fetchOptions,
           signal: session.abortController.signal
         });
 
+        if (res.status === 404 && initialRunId) {
+          missingRun404 = true;
+          clearActiveRun(initialRunId);
+          updateStatus("");
+          return;
+        }
         if (!res.ok || !res.body) {
           throw new Error("Bridge returned HTTP " + res.status);
         }
@@ -2421,8 +2455,16 @@
             let payload;
             try { payload = JSON.parse(dataStr); } catch (_) { continue; }
 
-            if (evName === "init" && payload.conversation_id) {
-              setSessionConvId(payload.conversation_id);
+            if (evName === "run") {
+              if (payload.run_id) session.runId = payload.run_id;
+              if (payload.conversation_id) setSessionConvId(payload.conversation_id);
+              if (session.runId) {
+                saveActiveRun(session.runId, session.convId);
+                if (session.convId) state.serverActiveRuns.set(session.convId, session.runId);
+              }
+            } else if (evName === "init") {
+              if (payload.run_id && !session.runId) session.runId = payload.run_id;
+              if (payload.conversation_id) setSessionConvId(payload.conversation_id);
             } else if (evName === "step") {
               if (payload.conversation_id && !session.convId) {
                 setSessionConvId(payload.conversation_id);
@@ -2475,6 +2517,8 @@
               }
               updateStatus("");
               flushRender(true);
+            } else if (evName === "stopped") {
+              updateStatus("stopped", false);
             } else if (evName === "error") {
               setBotError(payload.error || "Unknown error");
             }
@@ -2489,6 +2533,10 @@
         }
       } finally {
         state.activeStreams.delete(session.key);
+        if (session.convId && state.serverActiveRuns.get(session.convId) === session.runId) {
+          state.serverActiveRuns.delete(session.convId);
+        }
+        clearActiveRun(session.runId);
         stopSpinner();
         stopRenderTimer();
         if (isAttached()) {
@@ -2500,16 +2548,136 @@
         renderRecentConvos();
         renderSidebarList();
         loadAllConversations();
+        if (missingRun404 && session.convId) {
+          loadConversationById(session.convId);
+        }
       }
+    }
+
+    async function attachToRun(runId, convId = "") {
+      if (!runId) return;
+      if (convId && state.activeStreams.has(convId)) {
+        attachSession(state.activeStreams.get(convId));
+        return;
+      }
+      for (const s of state.activeStreams.values()) {
+        if (s.runId === runId) {
+          attachSession(s);
+          return;
+        }
+      }
+      if (convId && !state.convId) {
+        state.convId = convId;
+      }
+      const targetHistory = state.history;
+      let botMsg;
+      let botIdx;
+      const last = targetHistory[targetHistory.length - 1];
+      if (last && last.role === "assistant") {
+        botMsg = last;
+        botIdx = targetHistory.length - 1;
+        state.collapsedMsgs.delete(botMsg);
+        botMsg.text = "";
+        botMsg.thinking = "";
+        botMsg.duration = "";
+        botMsg.tools = [];
+        botMsg.status = "thinking";
+        botMsg.error = "";
+      } else {
+        botMsg = { role: "assistant", text: "", thinking: "", time: nowTime(), duration: "", tools: [], status: "thinking", error: "" };
+        targetHistory.push(botMsg);
+        botIdx = targetHistory.length - 1;
+      }
+      state.pageIndex = Math.max(0, getPages().length - 1);
+      const base = state.bridgeUrl.replace(/\/+$/, "");
+      return runStreamSession({
+        targetHistory,
+        botMsg,
+        botIdx,
+        initialConvId: convId || state.convId,
+        initialRunId: runId,
+        url: `${base}/runs/${encodeURIComponent(runId)}/stream`,
+        fetchOptions: { method: "GET" }
+      });
+    }
+
+    async function sendPrompt(text, retryBotIndex = -1) {
+      const targetHistory = state.history;
+      let botMsg;
+      let botIdx;
+      const isRetry =
+        retryBotIndex >= 0 &&
+        targetHistory[retryBotIndex] &&
+        targetHistory[retryBotIndex].role === "assistant";
+
+      if (isRetry) {
+        botIdx = retryBotIndex;
+        botMsg = targetHistory[botIdx];
+        state.collapsedMsgs.delete(botMsg);
+        botMsg.text = "";
+        botMsg.thinking = "";
+        botMsg.time = nowTime();
+        botMsg.duration = "";
+        botMsg.tools = [];
+        botMsg.status = "thinking";
+        botMsg.error = "";
+        const pages = getPages();
+        const foundPage = pages.findIndex((p) => p.includes(botMsg));
+        if (foundPage >= 0) state.pageIndex = foundPage;
+      } else {
+        const last = targetHistory[targetHistory.length - 1];
+        const prev = targetHistory[targetHistory.length - 2];
+        if (last && last.role === "assistant" && !(last.text || "").trim() && prev && prev.role === "user") {
+          // Previous turn had no LLM text response: merge user message and carry over tool calls
+          prev.text = joinUserText(prev.text, text);
+          botMsg = last;
+          botMsg.time = nowTime();
+          botMsg.duration = "";
+          botMsg.status = "thinking";
+          botMsg.error = "";
+          if (typeof botMsg.thinking !== "string") botMsg.thinking = "";
+          if (!Array.isArray(botMsg.tools)) botMsg.tools = [];
+          botIdx = targetHistory.length - 1;
+        } else if (last && last.role === "user") {
+          last.text = joinUserText(last.text, text);
+          botMsg = { role: "assistant", text: "", thinking: "", time: nowTime(), duration: "", tools: [], status: "thinking", error: "" };
+          targetHistory.push(botMsg);
+          botIdx = targetHistory.length - 1;
+        } else {
+          const userMsg = { role: "user", text, time: nowTime() };
+          botMsg = { role: "assistant", text: "", thinking: "", time: nowTime(), duration: "", tools: [], status: "thinking", error: "" };
+          targetHistory.push(userMsg, botMsg);
+          botIdx = targetHistory.length - 1;
+        }
+        state.pageIndex = Math.max(0, getPages().length - 1);
+      }
+
+      const initialConvId = state.convId || "";
+      const url = state.bridgeUrl.replace(/\/+$/, "") + "/chat";
+      return runStreamSession({
+        targetHistory,
+        botMsg,
+        botIdx,
+        initialConvId,
+        initialRunId: "",
+        url,
+        fetchOptions: {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            prompt: text,
+            conversation_id: initialConvId,
+            cwd: state.cwd
+          })
+        }
+      });
     }
 
     // Events
     els.composer.addEventListener("submit", (e) => {
       e.preventDefault();
       if (state.streaming) {
-        if (state.currentSession && state.currentSession.abortController) {
-          state.currentSession.abortController.abort();
-        }
+        stopSession(state.currentSession);
         return;
       }
       const text = els.prompt.value.trim();
@@ -2842,6 +3010,10 @@
         renderAll(state.viewMode === "paged");
         renderRecentConvos();
         renderSidebarList();
+        if (data.active_run_id) {
+          state.serverActiveRuns.set(state.convId, data.active_run_id);
+          attachToRun(data.active_run_id, state.convId);
+        }
       } catch (err) {
         if (seq !== loadConvSeq) return;
         if (fromSidebar) {
