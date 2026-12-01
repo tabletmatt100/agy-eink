@@ -546,16 +546,68 @@
       display: block;
     }
 
-    /* Composer */
-    form#composer {
+    /* Bottom dock (paginator + composer) */
+    .bottom-dock {
       position: sticky;
       bottom: 0;
+      background: var(--bg);
+      border-top: 1px solid var(--divider);
+      flex-shrink: 0;
+    }
+
+    .nav-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 14px 2px 14px;
+    }
+
+    .paginator {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .paginator.hidden {
+      visibility: hidden;
+    }
+
+    .page-label {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--subtle-text);
+      min-width: 44px;
+      text-align: center;
+      user-select: none;
+    }
+
+    .icon-btn {
+      width: 30px;
+      height: 30px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 4px;
+      background: var(--bg);
+      border: 1px solid var(--border-soft);
+      color: var(--fg);
+      flex-shrink: 0;
+    }
+
+    .icon-btn svg {
+      width: 15px;
+      height: 15px;
+      display: block;
+    }
+
+    /* Composer */
+    form#composer {
       display: flex;
       gap: 8px;
-      padding: 10px 14px;
-      border-top: 1px solid var(--divider);
+      padding: 6px 14px 10px 14px;
       background: var(--bg);
-      flex-shrink: 0;
       align-items: flex-end;
     }
 
@@ -639,12 +691,26 @@
 
     <main id="messages" aria-live="polite"></main>
 
-    <form id="composer">
-      <textarea id="prompt" rows="1" placeholder="Message agy..."></textarea>
-      <button id="send-btn" class="primary" type="submit" aria-label="Send" title="Send">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
-      </button>
-    </form>
+    <div class="bottom-dock">
+      <div class="nav-bar">
+        <div id="paginator" class="paginator">
+          <button id="prev-page" class="icon-btn" type="button" aria-label="Previous page" title="Previous page">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+          </button>
+          <span id="page-label" class="page-label">0 / 0</span>
+          <button id="next-page" class="icon-btn" type="button" aria-label="Next page" title="Next page">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+          </button>
+        </div>
+        <button id="mode-toggle" class="icon-btn" type="button" aria-label="Switch to scroll view" title="Switch to scroll view"></button>
+      </div>
+      <form id="composer">
+        <textarea id="prompt" rows="1" placeholder="Message agy..."></textarea>
+        <button id="send-btn" class="primary" type="submit" aria-label="Send" title="Send">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
+        </button>
+      </form>
+    </div>
   </div>
 
   <script>
@@ -654,7 +720,8 @@
       convId: "agy_eink_conv_id",
       history: "agy_eink_history",
       size: "agy_eink_size",
-      serif: "agy_eink_serif"
+      serif: "agy_eink_serif",
+      viewMode: "agy_eink_view_mode"
     };
 
     const els = {
@@ -670,6 +737,11 @@
       offlineBanner: document.getElementById("offline-banner"),
       retryBtn: document.getElementById("retry-btn"),
       messages: document.getElementById("messages"),
+      paginator: document.getElementById("paginator"),
+      prevPage: document.getElementById("prev-page"),
+      nextPage: document.getElementById("next-page"),
+      pageLabel: document.getElementById("page-label"),
+      modeToggle: document.getElementById("mode-toggle"),
       composer: document.getElementById("composer"),
       prompt: document.getElementById("prompt"),
       sendBtn: document.getElementById("send-btn")
@@ -679,6 +751,8 @@
       bridgeUrl: localStorage.getItem(LS_KEYS.bridge) || "http://127.0.0.1:8765",
       cwd: localStorage.getItem(LS_KEYS.cwd) || "",
       convId: localStorage.getItem(LS_KEYS.convId) || "",
+      viewMode: localStorage.getItem(LS_KEYS.viewMode) === "scroll" ? "scroll" : "paged",
+      pageIndex: 0,
       history: [],
       streaming: false,
       abortController: null
@@ -688,6 +762,22 @@
       const saved = JSON.parse(localStorage.getItem(LS_KEYS.history) || "[]");
       if (Array.isArray(saved)) state.history = saved;
     } catch (_) {}
+
+    function getPages() {
+      const pages = [];
+      let cur = null;
+      for (const msg of state.history) {
+        if (msg.role === "user" || !cur) {
+          cur = [msg];
+          pages.push(cur);
+        } else {
+          cur.push(msg);
+        }
+      }
+      return pages;
+    }
+
+    state.pageIndex = Math.max(0, getPages().length - 1);
 
     // Apply display prefs
     const savedSize = localStorage.getItem(LS_KEYS.size) || "m";
@@ -1083,7 +1173,43 @@
       return div;
     }
 
-    function renderAll() {
+    const ICON_SCROLL_VIEW = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="6" x2="19" y2="6"/><line x1="5" y1="12" x2="19" y2="12"/><line x1="5" y1="18" x2="19" y2="18"/></svg>';
+    const ICON_PAGED_VIEW = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5h8a2 2 0 0 1 2 2v12a1 1 0 0 0-1-1H2z"/><path d="M22 5h-8a2 2 0 0 0-2 2v12a1 1 0 0 1 1-1h9z"/></svg>';
+
+    function updateNavBar() {
+      const pages = getPages();
+      const total = pages.length;
+      if (total === 0) {
+        state.pageIndex = 0;
+      } else if (state.pageIndex >= total) {
+        state.pageIndex = total - 1;
+      } else if (state.pageIndex < 0) {
+        state.pageIndex = 0;
+      }
+
+      const isPaged = state.viewMode === "paged";
+      els.paginator.classList.toggle("hidden", !isPaged);
+      els.pageLabel.textContent = total ? `${state.pageIndex + 1} / ${total}` : "0 / 0";
+      els.prevPage.disabled = !isPaged || total === 0 || state.pageIndex <= 0;
+      els.nextPage.disabled = !isPaged || total === 0 || state.pageIndex >= total - 1;
+
+      els.modeToggle.innerHTML = isPaged ? ICON_SCROLL_VIEW : ICON_PAGED_VIEW;
+      const modeTitle = isPaged ? "Switch to scroll view" : "Switch to paged view";
+      els.modeToggle.setAttribute("aria-label", modeTitle);
+      els.modeToggle.setAttribute("title", modeTitle);
+    }
+
+    function goToPage(idx) {
+      const pages = getPages();
+      if (!pages.length) return;
+      const clamped = Math.max(0, Math.min(idx, pages.length - 1));
+      if (clamped === state.pageIndex && state.viewMode === "paged") return;
+      state.pageIndex = clamped;
+      renderAll(true);
+    }
+
+    function renderAll(scrollTop = false) {
+      updateNavBar();
       els.messages.innerHTML = "";
       if (state.history.length === 0) {
         const empty = document.createElement("div");
@@ -1092,10 +1218,17 @@
         els.messages.appendChild(empty);
         return;
       }
-      for (const msg of state.history) {
+      const list = state.viewMode === "paged"
+        ? (getPages()[state.pageIndex] || [])
+        : state.history;
+      for (const msg of list) {
         els.messages.appendChild(createMessageEl(msg));
       }
-      window.scrollTo(0, document.body.scrollHeight);
+      if (scrollTop) {
+        window.scrollTo(0, 0);
+      } else {
+        window.scrollTo(0, document.body.scrollHeight);
+      }
     }
 
     async function checkHealth() {
@@ -1137,7 +1270,8 @@
       const userMsg = { role: "user", text, time: nowTime() };
       const botMsg = { role: "assistant", text: "", time: nowTime(), duration: "", tools: [], status: "thinking...", error: "" };
       state.history.push(userMsg, botMsg);
-      renderAll();
+      state.pageIndex = Math.max(0, getPages().length - 1);
+      renderAll(state.viewMode === "paged");
 
       const botEl = els.messages.lastElementChild;
       const metaEl = botEl.querySelector(".msg-meta");
@@ -1360,8 +1494,52 @@
       if (state.streaming && state.abortController) state.abortController.abort();
       state.convId = "";
       state.history = [];
+      state.pageIndex = 0;
       saveHistory();
-      renderAll();
+      renderAll(true);
+    });
+
+    els.prevPage.addEventListener("click", () => goToPage(state.pageIndex - 1));
+    els.nextPage.addEventListener("click", () => goToPage(state.pageIndex + 1));
+
+    els.modeToggle.addEventListener("click", () => {
+      state.viewMode = state.viewMode === "paged" ? "scroll" : "paged";
+      localStorage.setItem(LS_KEYS.viewMode, state.viewMode);
+      if (state.viewMode === "paged") {
+        state.pageIndex = Math.max(0, getPages().length - 1);
+      }
+      renderAll(state.viewMode === "paged");
+    });
+
+    // Swipe left/right to change pages in paged mode
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let touchIgnore = false;
+
+    els.messages.addEventListener("touchstart", (e) => {
+      if (state.viewMode !== "paged" || e.touches.length !== 1) return;
+      const target = e.target;
+      touchIgnore = !!(target && target.closest("pre, table, .math-display, iframe, input, textarea, select"));
+      touchStartX = e.touches[0].clientX;
+      touchStartY = e.touches[0].clientY;
+    }, { passive: true });
+
+    els.messages.addEventListener("touchend", (e) => {
+      if (state.viewMode !== "paged" || touchIgnore || !e.changedTouches.length) return;
+      const dx = e.changedTouches[0].clientX - touchStartX;
+      const dy = e.changedTouches[0].clientY - touchStartY;
+      if (Math.abs(dx) >= 50 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        if (dx < 0) goToPage(state.pageIndex + 1);
+        else goToPage(state.pageIndex - 1);
+      }
+    }, { passive: true });
+
+    window.addEventListener("keydown", (e) => {
+      if (state.viewMode !== "paged") return;
+      const tag = (document.activeElement && document.activeElement.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowLeft") goToPage(state.pageIndex - 1);
+      else if (e.key === "ArrowRight") goToPage(state.pageIndex + 1);
     });
 
     els.settingsBtn.addEventListener("click", () => {
