@@ -1326,7 +1326,6 @@
         setStreaming(false);
         state.abortController = null;
         saveHistory();
-        els.prompt.focus();
       }
     }
 
@@ -1341,6 +1340,7 @@
       if (!text) return;
       els.prompt.value = "";
       els.prompt.style.height = "auto";
+      els.prompt.blur();
       sendPrompt(text);
     });
 
