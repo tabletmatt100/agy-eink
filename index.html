@@ -360,6 +360,86 @@
       display: inline-block;
     }
 
+    /* Expandable tool calls */
+    .msg-tools {
+      margin: 4px 0 8px 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    details.tool-item {
+      border: 1px solid var(--border);
+      background: var(--bg);
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    details.tool-item summary {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px;
+      padding: 4px 7px;
+      background: var(--subtle-bg);
+      cursor: pointer;
+      list-style: none;
+    }
+
+    details.tool-item summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .tool-summary-main {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .tool-tag {
+      font-weight: 700;
+      margin-right: 4px;
+    }
+
+    .tool-dur {
+      flex-shrink: 0;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .tool-detail {
+      padding: 6px 8px;
+      border-top: 1px solid var(--border);
+      background: var(--bg);
+    }
+
+    .tool-sec-label {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin: 0 0 3px 0;
+    }
+
+    .tool-detail pre {
+      margin: 0 0 8px 0;
+      padding: 6px;
+      background: var(--subtle-bg);
+      border: 1px solid #999;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-size: 11px;
+      line-height: 1.35;
+      max-height: 260px;
+      overflow-y: auto;
+    }
+
+    .tool-detail pre:last-child {
+      margin-bottom: 0;
+    }
+
     .msg-error {
       margin-top: 6px;
       padding: 6px 8px;
@@ -790,14 +870,91 @@
       els.convIdLabel.textContent = state.convId || "(new)";
     }
 
+    function toolPreview(tool) {
+      const p = (tool && tool.parameters) || {};
+      const keys = ["CommandLine", "Path", "AbsolutePath", "TargetFile", "DirectoryPath", "Query", "query", "Url", "SearchPath", "Pattern", "toolSummary"];
+      for (const k of keys) {
+        if (typeof p[k] === "string" && p[k].trim()) {
+          let val = p[k].trim();
+          if (val.startsWith("/data/data/com.termux/files/home/")) {
+            val = "~/" + val.slice("/data/data/com.termux/files/home/".length);
+          }
+          return val;
+        }
+      }
+      const first = Object.values(p).find((v) => typeof v === "string" && v.trim());
+      return first ? first.trim() : "";
+    }
+
+    function createToolEl(tool) {
+      const det = document.createElement("details");
+      det.className = "tool-item";
+      det.dataset.stepIndex = String(tool.step_index ?? "");
+
+      const sum = document.createElement("summary");
+      const tag = tool.state === "ACTIVE" ? "[...]" : (tool.state === "ERROR" ? "[err]" : "[ok]");
+      const preview = toolPreview(tool);
+      const label = preview ? `${tool.name}: ${preview}` : (tool.name || "tool");
+      const dur = typeof tool.duration_seconds === "number" ? tool.duration_seconds.toFixed(1) + "s" : "";
+
+      sum.innerHTML =
+        `<span class="tool-summary-main"><span class="tool-tag">${tag}</span>${escapeHtml(label)}</span>` +
+        `<span class="tool-dur">${escapeHtml(dur)}</span>`;
+      det.appendChild(sum);
+
+      const detail = document.createElement("div");
+      detail.className = "tool-detail";
+
+      if (tool.parameters && Object.keys(tool.parameters).length > 0) {
+        const lbl = document.createElement("div");
+        lbl.className = "tool-sec-label";
+        lbl.textContent = "Input";
+        detail.appendChild(lbl);
+        const pre = document.createElement("pre");
+        pre.textContent = JSON.stringify(tool.parameters, null, 2);
+        detail.appendChild(pre);
+      }
+
+      if (tool.output) {
+        const lbl = document.createElement("div");
+        lbl.className = "tool-sec-label";
+        lbl.textContent = "Output";
+        detail.appendChild(lbl);
+        const pre = document.createElement("pre");
+        pre.textContent = tool.output;
+        detail.appendChild(pre);
+      }
+
+      if (!detail.childNodes.length) {
+        const pre = document.createElement("pre");
+        pre.textContent = tool.state === "ACTIVE" ? "Running..." : "(no output)";
+        detail.appendChild(pre);
+      }
+
+      det.appendChild(detail);
+      return det;
+    }
+
     function createMessageEl(msg) {
       const div = document.createElement("article");
       div.className = "msg " + msg.role;
 
       const head = document.createElement("div");
       head.className = "msg-head";
-      head.innerHTML = `<span>${msg.role === "user" ? "YOU" : "AGY"}</span><span>${msg.time || ""}</span>`;
+      const meta = msg.duration ? `${msg.time || ""} · ${msg.duration}` : (msg.time || "");
+      head.innerHTML = `<span>${msg.role === "user" ? "YOU" : "AGY"}</span><span class="msg-meta">${escapeHtml(meta)}</span>`;
       div.appendChild(head);
+
+      if (msg.role === "assistant") {
+        const toolsBox = document.createElement("div");
+        toolsBox.className = "msg-tools";
+        if (Array.isArray(msg.tools) && msg.tools.length) {
+          for (const t of msg.tools) {
+            toolsBox.appendChild(createToolEl(t));
+          }
+        }
+        div.appendChild(toolsBox);
+      }
 
       const body = document.createElement("div");
       body.className = "msg-body";
@@ -873,13 +1030,49 @@
 
     async function sendPrompt(text) {
       const userMsg = { role: "user", text, time: nowTime() };
-      const botMsg = { role: "assistant", text: "", time: nowTime(), status: "thinking...", error: "" };
+      const botMsg = { role: "assistant", text: "", time: nowTime(), duration: "", tools: [], status: "thinking...", error: "" };
       state.history.push(userMsg, botMsg);
       renderAll();
 
       const botEl = els.messages.lastElementChild;
+      const metaEl = botEl.querySelector(".msg-meta");
+      const toolsBox = botEl.querySelector(".msg-tools");
       const bodyEl = botEl.querySelector(".msg-body");
       let statusEl = botEl.querySelector(".msg-status");
+
+      const upsertTool = (payload) => {
+        const ti = payload.tool_info || {};
+        const stepIdx = payload.step_index;
+        let existing = botMsg.tools.find((t) => t.step_index === stepIdx);
+        let output = typeof ti.output === "string" ? ti.output : "";
+        if (output.length > 6000) {
+          output = output.slice(0, 6000) + "\n... [truncated]";
+        }
+        const entry = {
+          step_index: stepIdx,
+          name: payload.tool_name || ti.name || "tool",
+          state: payload.state || "ACTIVE",
+          parameters: ti.parameters || (existing && existing.parameters) || {},
+          output: output || (existing && existing.output) || "",
+          duration_seconds: typeof payload.duration_seconds === "number" ? payload.duration_seconds : (existing ? existing.duration_seconds : null)
+        };
+        if (existing) {
+          Object.assign(existing, entry);
+        } else {
+          botMsg.tools.push(entry);
+        }
+
+        const prevEl = toolsBox.querySelector(`details.tool-item[data-step-index="${stepIdx}"]`);
+        const wasOpen = prevEl ? prevEl.open : false;
+        const nextEl = createToolEl(entry);
+        if (wasOpen) nextEl.open = true;
+        if (prevEl) {
+          prevEl.replaceWith(nextEl);
+        } else {
+          toolsBox.appendChild(nextEl);
+        }
+        window.scrollTo(0, document.body.scrollHeight);
+      };
 
       const updateStatus = (label) => {
         botMsg.status = label;
@@ -964,15 +1157,28 @@
               if (payload.conversation_id && !state.convId) {
                 state.convId = payload.conversation_id;
               }
-              if (payload.text_delta) {
+              if (payload.step_type === "tool") {
+                upsertTool(payload);
+                if (payload.state === "ACTIVE") {
+                  updateStatus("running " + (payload.tool_name || "tool") + "...");
+                } else {
+                  updateStatus("thinking...");
+                }
+              } else if (payload.text_delta) {
                 botMsg.text += payload.text_delta;
                 updateStatus("");
                 scheduleRender();
+              } else if (payload.step_type === "agent_response" && payload.state === "ACTIVE") {
+                updateStatus("thinking...");
               } else if (payload.step_type && payload.step_type !== "user_input" && payload.step_type !== "agent_response") {
                 updateStatus(payload.step_type + (payload.state ? ": " + payload.state.toLowerCase() : ""));
               }
             } else if (evName === "done") {
               if (payload.conversation_id) state.convId = payload.conversation_id;
+              if (typeof payload.duration_seconds === "number") {
+                botMsg.duration = payload.duration_seconds.toFixed(1) + "s";
+                if (metaEl) metaEl.textContent = `${botMsg.time} · ${botMsg.duration}`;
+              }
               if (!botMsg.text && payload.response) {
                 botMsg.text = payload.response;
                 dirty = true;

@@ -175,6 +175,10 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
                         "step_type": su.get("step_type", ""),
                         "state": su.get("state", ""),
                         "text_delta": su.get("text_delta", ""),
+                        "thinking_delta": su.get("thinking_delta", ""),
+                        "tool_name": su.get("tool_name", ""),
+                        "tool_info": su.get("tool_info"),
+                        "duration_seconds": su.get("duration_seconds"),
                     }
                     if not emit("step", payload):
                         break
