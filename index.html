@@ -1126,17 +1126,19 @@
       const bodyEl = botEl.querySelector(".msg-body");
       let statusEl = botEl.querySelector(".msg-status");
 
+      let fallbackToolIdx = 10000;
       const upsertTool = (payload) => {
         const ti = payload.tool_info || {};
-        const stepIdx = payload.step_index;
+        const stepIdx = payload.step_index != null ? payload.step_index : (++fallbackToolIdx);
         let existing = botMsg.tools.find((t) => t.step_index === stepIdx);
         let output = typeof ti.output === "string" ? ti.output : "";
+        if (!output && typeof ti.error === "string") output = "Error: " + ti.error;
         if (output.length > 6000) {
           output = output.slice(0, 6000) + "\n... [truncated]";
         }
         const entry = {
           step_index: stepIdx,
-          name: payload.tool_name || ti.name || "tool",
+          name: payload.tool_name || ti.name || payload.step_type || "tool",
           state: payload.state || "ACTIVE",
           parameters: ti.parameters || (existing && existing.parameters) || {},
           output: output || (existing && existing.output) || "",
@@ -1243,10 +1245,10 @@
               if (payload.conversation_id && !state.convId) {
                 state.convId = payload.conversation_id;
               }
-              if (payload.step_type === "tool") {
+              if (payload.step_type === "tool" || payload.tool_name || payload.tool_info) {
                 upsertTool(payload);
                 if (payload.state === "ACTIVE") {
-                  updateStatus("running " + (payload.tool_name || "tool") + "...");
+                  updateStatus("running " + (payload.tool_name || (payload.tool_info && payload.tool_info.name) || "tool") + "...");
                 } else {
                   updateStatus("thinking...");
                 }
@@ -1256,7 +1258,10 @@
                 scheduleRender();
               } else if (payload.step_type === "agent_response" && payload.state === "ACTIVE") {
                 updateStatus("thinking...");
-              } else if (payload.step_type && payload.step_type !== "user_input" && payload.step_type !== "agent_response") {
+              } else if (
+                payload.step_type &&
+                !["user_input", "agent_response", "system_message", "ephemeral_message", "checkpoint"].includes(payload.step_type)
+              ) {
                 updateStatus(payload.step_type + (payload.state ? ": " + payload.state.toLowerCase() : ""));
               }
             } else if (evName === "done") {
