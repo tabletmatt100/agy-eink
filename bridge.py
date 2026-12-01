@@ -117,9 +117,11 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
         else:
             effective_prompt = (
                 "[UI note: You are replying inside agy-eink, an E-ink web UI. "
+                "LaTeX ($...$ and $$...$$) renders via KaTeX. "
                 "Any fenced ```html code block (with inline <style>/<script>) "
-                "renders live as an interactive widget in the chat. Use high-contrast "
-                "black-on-white styling with no animations when rendering widgets.]\n\n"
+                "renders live as an interactive widget in the chat. "
+                "For widgets, use soft grays (#f4f4f4, #eaeaea), muted gray labels, "
+                "and whitespace instead of heavy black borders, with no animations.]\n\n"
                 + prompt
             )
         cmd.append(f"-p={effective_prompt}")
