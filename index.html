@@ -1203,7 +1203,8 @@
       convosLoaded: false,
       collapsedMsgs: new WeakSet(),
       streaming: false,
-      abortController: null
+      activeStreams: new Map(),
+      currentSession: null
     };
 
     try {
@@ -1860,6 +1861,9 @@
       for (const msg of list) {
         els.messages.appendChild(createMessageEl(msg, state.history.indexOf(msg)));
       }
+      if (state.currentSession && typeof state.currentSession.bindDom === "function") {
+        state.currentSession.bindDom();
+      }
       if (scrollTop) {
         window.scrollTo(0, 0);
       } else {
@@ -1904,86 +1908,315 @@
       });
     }
 
+    const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    let pendingSessionSeq = 0;
+
+    function isConvStreaming(convId) {
+      return Boolean(convId && state.activeStreams.has(convId));
+    }
+
+    function detachCurrentSession() {
+      if (!state.currentSession) return;
+      state.currentSession.unbindDom();
+      state.currentSession = null;
+    }
+
+    function attachSession(session) {
+      detachCurrentSession();
+      state.currentSession = session;
+      setStreaming(true);
+      session.bindDom();
+    }
+
     async function sendPrompt(text, retryBotIndex = -1) {
+      const targetHistory = state.history;
       let botMsg;
       let botIdx;
       const isRetry =
         retryBotIndex >= 0 &&
-        state.history[retryBotIndex] &&
-        state.history[retryBotIndex].role === "assistant";
+        targetHistory[retryBotIndex] &&
+        targetHistory[retryBotIndex].role === "assistant";
 
       if (isRetry) {
         botIdx = retryBotIndex;
-        botMsg = state.history[botIdx];
+        botMsg = targetHistory[botIdx];
         state.collapsedMsgs.delete(botMsg);
         botMsg.text = "";
         botMsg.thinking = "";
         botMsg.time = nowTime();
         botMsg.duration = "";
         botMsg.tools = [];
-        botMsg.status = "thinking...";
+        botMsg.status = "thinking";
         botMsg.error = "";
         const pages = getPages();
         const foundPage = pages.findIndex((p) => p.includes(botMsg));
         if (foundPage >= 0) state.pageIndex = foundPage;
       } else {
-        const last = state.history[state.history.length - 1];
-        const prev = state.history[state.history.length - 2];
+        const last = targetHistory[targetHistory.length - 1];
+        const prev = targetHistory[targetHistory.length - 2];
         if (last && last.role === "assistant" && !(last.text || "").trim() && prev && prev.role === "user") {
           // Previous turn had no LLM text response: merge user message and carry over tool calls
           prev.text = joinUserText(prev.text, text);
           botMsg = last;
           botMsg.time = nowTime();
           botMsg.duration = "";
-          botMsg.status = "thinking...";
+          botMsg.status = "thinking";
           botMsg.error = "";
           if (typeof botMsg.thinking !== "string") botMsg.thinking = "";
           if (!Array.isArray(botMsg.tools)) botMsg.tools = [];
-          botIdx = state.history.length - 1;
+          botIdx = targetHistory.length - 1;
         } else if (last && last.role === "user") {
           last.text = joinUserText(last.text, text);
-          botMsg = { role: "assistant", text: "", thinking: "", time: nowTime(), duration: "", tools: [], status: "thinking...", error: "" };
-          state.history.push(botMsg);
-          botIdx = state.history.length - 1;
+          botMsg = { role: "assistant", text: "", thinking: "", time: nowTime(), duration: "", tools: [], status: "thinking", error: "" };
+          targetHistory.push(botMsg);
+          botIdx = targetHistory.length - 1;
         } else {
           const userMsg = { role: "user", text, time: nowTime() };
-          botMsg = { role: "assistant", text: "", thinking: "", time: nowTime(), duration: "", tools: [], status: "thinking...", error: "" };
-          state.history.push(userMsg, botMsg);
-          botIdx = state.history.length - 1;
+          botMsg = { role: "assistant", text: "", thinking: "", time: nowTime(), duration: "", tools: [], status: "thinking", error: "" };
+          targetHistory.push(userMsg, botMsg);
+          botIdx = targetHistory.length - 1;
         }
         state.pageIndex = Math.max(0, getPages().length - 1);
       }
 
-      saveHistory();
-      renderAll(state.viewMode === "paged");
+      const initialConvId = state.convId || "";
+      const session = {
+        key: initialConvId || ("__pending_" + (++pendingSessionSeq)),
+        convId: initialConvId,
+        history: targetHistory,
+        botMsg,
+        botIdx,
+        abortController: new AbortController(),
+        statusLabel: "thinking",
+        statusAnimate: true,
+        spinnerIdx: 0,
+        spinnerTimer: null,
+        renderTimer: null,
+        dirty: false,
+        thinkingDirty: false,
+        thinkingAutoCollapsed: false,
+        toolsAutoCollapsed: false,
+        lastThinkingStep: null,
+        dom: null,
+        bindDom: null,
+        unbindDom: null
+      };
 
-      const botEl = els.messages.querySelector(`article.msg[data-msg-index="${botIdx}"]`) || els.messages.lastElementChild;
-      const metaEl = botEl.querySelector(".msg-meta");
-      const thinkingBox = botEl.querySelector(".msg-thinking");
-      const toolsBox = botEl.querySelector(".msg-tools");
-      const bodyEl = botEl.querySelector(".msg-body");
-      let statusEl = botEl.querySelector(".msg-status");
+      const isAttached = () => state.currentSession === session;
+
+      const stopSpinner = () => {
+        if (session.spinnerTimer) {
+          clearInterval(session.spinnerTimer);
+          session.spinnerTimer = null;
+        }
+      };
+
+      const stopRenderTimer = () => {
+        if (session.renderTimer) {
+          clearTimeout(session.renderTimer);
+          session.renderTimer = null;
+        }
+      };
+
+      const ensureDom = () => {
+        if (!isAttached()) return null;
+        if (session.dom && session.dom.botEl && session.dom.botEl.isConnected) {
+          return session.dom;
+        }
+        const botEl = els.messages.querySelector(`article.msg[data-msg-index="${session.botIdx}"]`);
+        if (!botEl) {
+          session.dom = null;
+          return null;
+        }
+        session.dom = {
+          botEl,
+          metaEl: botEl.querySelector(".msg-meta"),
+          thinkingBox: botEl.querySelector(".msg-thinking"),
+          toolsBox: botEl.querySelector(".msg-tools"),
+          bodyEl: botEl.querySelector(".msg-body"),
+          statusEl: botEl.querySelector(".msg-status")
+        };
+        return session.dom;
+      };
+
+      const renderStatus = () => {
+        const dom = ensureDom();
+        if (!dom || !session.statusLabel) return;
+        if (!dom.statusEl) {
+          dom.statusEl = document.createElement("div");
+          dom.statusEl.className = "msg-status";
+          dom.botEl.appendChild(dom.statusEl);
+        }
+        dom.statusEl.textContent = session.statusAnimate
+          ? `${SPINNER_FRAMES[session.spinnerIdx]} ${session.statusLabel}`
+          : session.statusLabel;
+      };
+
+      const startSpinnerIfNeeded = () => {
+        if (!isAttached() || !session.statusLabel || !session.statusAnimate) return;
+        renderStatus();
+        if (!session.spinnerTimer) {
+          session.spinnerTimer = setInterval(() => {
+            if (!isAttached()) {
+              stopSpinner();
+              return;
+            }
+            session.spinnerIdx = (session.spinnerIdx + 1) % SPINNER_FRAMES.length;
+            renderStatus();
+          }, 220);
+        }
+      };
+
+      const collapseThinkingGroup = () => {
+        if (session.thinkingAutoCollapsed) return;
+        const dom = ensureDom();
+        const det = dom && dom.thinkingBox && dom.thinkingBox.querySelector("details.thinking-group");
+        if (det) {
+          det.open = false;
+          session.thinkingAutoCollapsed = true;
+        }
+      };
+
+      const collapseToolsGroup = () => {
+        if (session.toolsAutoCollapsed) return;
+        const dom = ensureDom();
+        const groupEl = dom && dom.toolsBox && dom.toolsBox.querySelector("details.tools-group");
+        if (groupEl) {
+          groupEl.open = false;
+          session.toolsAutoCollapsed = true;
+        }
+      };
+
+      const renderThinking = () => {
+        const dom = ensureDom();
+        if (!dom || !dom.thinkingBox || !(botMsg.thinking || "").trim()) return;
+        let det = dom.thinkingBox.querySelector("details.thinking-group");
+        if (!det) {
+          det = createThinkingEl(botMsg.thinking, !session.thinkingAutoCollapsed && !(botMsg.text || "").trim());
+          dom.thinkingBox.appendChild(det);
+        } else {
+          const body = det.querySelector(".thinking-body");
+          if (body) {
+            body.textContent = botMsg.thinking.trim();
+            body.scrollTop = body.scrollHeight;
+          }
+          const meta = det.querySelector(".thinking-meta");
+          if (meta) {
+            const words = botMsg.thinking.trim().split(/\s+/).filter(Boolean).length;
+            meta.textContent = words ? `${words}w` : "";
+          }
+        }
+      };
+
+      const flushRender = (finalRender = false) => {
+        if (!isAttached()) return;
+        const dom = ensureDom();
+        if (!dom) return;
+        if (session.thinkingDirty || (finalRender && botMsg.thinking)) {
+          session.thinkingDirty = false;
+          renderThinking();
+          if (finalRender && (botMsg.text || "").trim()) collapseThinkingGroup();
+        }
+        if (!session.dirty && !finalRender) return;
+        session.dirty = false;
+        if (dom.bodyEl) {
+          dom.bodyEl.innerHTML = renderMarkdown(botMsg.text, finalRender);
+        }
+        window.scrollTo(0, document.body.scrollHeight);
+      };
+
+      const scheduleRender = () => {
+        session.dirty = true;
+        if (!isAttached()) return;
+        if (!session.renderTimer) {
+          session.renderTimer = setTimeout(() => {
+            session.renderTimer = null;
+            flushRender(false);
+          }, 250);
+        }
+      };
+
+      const scheduleThinkingRender = () => {
+        session.thinkingDirty = true;
+        if (!isAttached()) return;
+        if (!session.renderTimer) {
+          session.renderTimer = setTimeout(() => {
+            session.renderTimer = null;
+            flushRender(false);
+          }, 250);
+        }
+      };
+
+      const updateStatus = (label, animate = true) => {
+        const clean = (label || "").replace(/\.+$/, "").trim();
+        botMsg.status = clean;
+        session.statusLabel = clean;
+        session.statusAnimate = Boolean(animate && clean);
+        if (!isAttached()) return;
+        const dom = ensureDom();
+        if (!clean) {
+          stopSpinner();
+          if (dom && dom.statusEl) {
+            dom.statusEl.remove();
+            dom.statusEl = null;
+          }
+          return;
+        }
+        if (!dom) return;
+        if (session.statusAnimate) {
+          startSpinnerIfNeeded();
+        } else {
+          stopSpinner();
+          renderStatus();
+        }
+      };
 
       const setBotError = (errText) => {
         botMsg.error = errText;
         updateStatus("");
-        const prevEr = botEl.querySelector(".msg-error");
+        const dom = ensureDom();
+        if (!dom) return;
+        const prevEr = dom.botEl.querySelector(".msg-error");
         if (prevEr) prevEr.remove();
-        botEl.appendChild(createErrorEl(botMsg.error));
+        dom.botEl.appendChild(createErrorEl(botMsg.error));
+      };
+
+      session.bindDom = () => {
+        session.dom = null;
+        const dom = ensureDom();
+        if (!dom) return;
+        if (session.statusLabel) {
+          if (session.statusAnimate) startSpinnerIfNeeded();
+          else renderStatus();
+        }
+        if (session.dirty || session.thinkingDirty) {
+          flushRender(false);
+        }
+      };
+
+      session.unbindDom = () => {
+        stopSpinner();
+        stopRenderTimer();
+        session.dom = null;
+      };
+
+      const setSessionConvId = (newConvId) => {
+        if (!newConvId || newConvId === session.convId) return;
+        state.activeStreams.delete(session.key);
+        session.key = newConvId;
+        session.convId = newConvId;
+        state.activeStreams.set(session.key, session);
+        if (isAttached()) {
+          state.convId = newConvId;
+          saveHistory();
+        }
+        renderRecentConvos();
+        renderSidebarList();
+        loadAllConversations();
       };
 
       let fallbackToolIdx = 10000;
       const toolIndexOffset = (botMsg.tools || []).length ? ((botMsg.tools.reduce((m, t) => Math.max(m, Number(t.step_index) || 0), 0)) + 1000) : 0;
-      let toolsAutoCollapsed = false;
-
-      const collapseToolsGroup = () => {
-        if (toolsAutoCollapsed) return;
-        const groupEl = toolsBox.querySelector("details.tools-group");
-        if (groupEl) {
-          groupEl.open = false;
-          toolsAutoCollapsed = true;
-        }
-      };
 
       const upsertTool = (payload) => {
         const ti = payload.tool_info || {};
@@ -2008,10 +2241,12 @@
           botMsg.tools.push(entry);
         }
 
-        let groupEl = toolsBox.querySelector("details.tools-group");
+        const dom = ensureDom();
+        if (!dom || !dom.toolsBox) return;
+        let groupEl = dom.toolsBox.querySelector("details.tools-group");
         if (!groupEl) {
-          groupEl = createToolsGroupEl([], !toolsAutoCollapsed && !(botMsg.text || "").trim());
-          toolsBox.appendChild(groupEl);
+          groupEl = createToolsGroupEl([], !session.toolsAutoCollapsed && !(botMsg.text || "").trim());
+          dom.toolsBox.appendChild(groupEl);
         }
         const listEl = groupEl.querySelector(".tools-group-list");
         const prevEl = listEl.querySelector(`details.tool-item[data-step-index="${stepIdx}"]`);
@@ -2027,121 +2262,15 @@
         window.scrollTo(0, document.body.scrollHeight);
       };
 
-      const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-      let spinnerIdx = 0;
-      let spinnerTimer = null;
-      let statusLabel = "thinking";
-
-      const stopSpinner = () => {
-        if (spinnerTimer) {
-          clearInterval(spinnerTimer);
-          spinnerTimer = null;
-        }
-      };
-
-      const renderStatus = () => {
-        if (!statusEl || !statusLabel) return;
-        statusEl.textContent = `${SPINNER_FRAMES[spinnerIdx]} ${statusLabel}`;
-      };
-
-      const updateStatus = (label, animate = true) => {
-        const clean = (label || "").replace(/\.+$/, "").trim();
-        botMsg.status = clean;
-        statusLabel = clean;
-        if (!clean) {
-          stopSpinner();
-          if (statusEl) { statusEl.remove(); statusEl = null; }
-          return;
-        }
-        if (!statusEl) {
-          statusEl = document.createElement("div");
-          statusEl.className = "msg-status";
-          botEl.appendChild(statusEl);
-        }
-        if (animate) {
-          renderStatus();
-          if (!spinnerTimer) {
-            spinnerTimer = setInterval(() => {
-              spinnerIdx = (spinnerIdx + 1) % SPINNER_FRAMES.length;
-              renderStatus();
-            }, 220);
-          }
-        } else {
-          stopSpinner();
-          statusEl.textContent = clean;
-        }
-      };
-
-      updateStatus("thinking", true);
-
-      // Throttle E-ink DOM updates to ~250ms to prevent ghosting/flicker
-      let dirty = false;
-      let thinkingDirty = false;
-      let thinkingAutoCollapsed = false;
-      let lastThinkingStep = null;
-      let renderTimer = null;
-
-      const collapseThinkingGroup = () => {
-        if (thinkingAutoCollapsed) return;
-        const det = thinkingBox && thinkingBox.querySelector("details.thinking-group");
-        if (det) {
-          det.open = false;
-          thinkingAutoCollapsed = true;
-        }
-      };
-
-      const renderThinking = () => {
-        if (!thinkingBox || !(botMsg.thinking || "").trim()) return;
-        let det = thinkingBox.querySelector("details.thinking-group");
-        if (!det) {
-          det = createThinkingEl(botMsg.thinking, !thinkingAutoCollapsed && !(botMsg.text || "").trim());
-          thinkingBox.appendChild(det);
-        } else {
-          const body = det.querySelector(".thinking-body");
-          if (body) {
-            body.textContent = botMsg.thinking.trim();
-            body.scrollTop = body.scrollHeight;
-          }
-          const meta = det.querySelector(".thinking-meta");
-          if (meta) {
-            const words = botMsg.thinking.trim().split(/\s+/).filter(Boolean).length;
-            meta.textContent = words ? `${words}w` : "";
-          }
-        }
-      };
-
-      const flushRender = (finalRender = false) => {
-        if (thinkingDirty || (finalRender && botMsg.thinking)) {
-          thinkingDirty = false;
-          renderThinking();
-          if (finalRender && (botMsg.text || "").trim()) collapseThinkingGroup();
-        }
-        if (!dirty && !finalRender) return;
-        dirty = false;
-        bodyEl.innerHTML = renderMarkdown(botMsg.text, finalRender);
-        window.scrollTo(0, document.body.scrollHeight);
-      };
-      const scheduleRender = () => {
-        dirty = true;
-        if (!renderTimer) {
-          renderTimer = setTimeout(() => {
-            renderTimer = null;
-            flushRender(false);
-          }, 250);
-        }
-      };
-      const scheduleThinkingRender = () => {
-        thinkingDirty = true;
-        if (!renderTimer) {
-          renderTimer = setTimeout(() => {
-            renderTimer = null;
-            flushRender(false);
-          }, 250);
-        }
-      };
-
-      state.abortController = new AbortController();
+      state.activeStreams.set(session.key, session);
+      saveHistory();
+      detachCurrentSession();
+      state.currentSession = session;
       setStreaming(true);
+      renderAll(state.viewMode === "paged");
+      renderRecentConvos();
+      renderSidebarList();
+      updateStatus("thinking", true);
 
       const url = state.bridgeUrl.replace(/\/+$/, "") + "/chat";
       try {
@@ -2150,10 +2279,10 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             prompt: text,
-            conversation_id: state.convId,
+            conversation_id: initialConvId,
             cwd: state.cwd
           }),
-          signal: state.abortController.signal
+          signal: session.abortController.signal
         });
 
         if (!res.ok || !res.body) {
@@ -2184,32 +2313,32 @@
             try { payload = JSON.parse(dataStr); } catch (_) { continue; }
 
             if (evName === "init" && payload.conversation_id) {
-              state.convId = payload.conversation_id;
-              saveHistory();
+              setSessionConvId(payload.conversation_id);
             } else if (evName === "step") {
-              if (payload.conversation_id && !state.convId) {
-                state.convId = payload.conversation_id;
+              if (payload.conversation_id && !session.convId) {
+                setSessionConvId(payload.conversation_id);
               }
               if (payload.thinking_delta) {
                 if (
-                  lastThinkingStep !== null &&
+                  session.lastThinkingStep !== null &&
                   payload.step_index != null &&
-                  payload.step_index !== lastThinkingStep &&
+                  payload.step_index !== session.lastThinkingStep &&
                   botMsg.thinking &&
                   !botMsg.thinking.endsWith("\n")
                 ) {
                   botMsg.thinking += "\n\n";
                 }
-                if (payload.step_index != null) lastThinkingStep = payload.step_index;
+                if (payload.step_index != null) session.lastThinkingStep = payload.step_index;
                 botMsg.thinking = (botMsg.thinking || "") + payload.thinking_delta;
+                if (!(botMsg.text || "").trim()) updateStatus("thinking", true);
                 scheduleThinkingRender();
               }
               if (payload.step_type === "tool" || payload.tool_name || payload.tool_info) {
                 upsertTool(payload);
                 if (payload.state === "ACTIVE") {
-                  updateStatus("running " + (payload.tool_name || (payload.tool_info && payload.tool_info.name) || "tool") + "...");
+                  updateStatus("running " + (payload.tool_name || (payload.tool_info && payload.tool_info.name) || "tool"));
                 } else {
-                  updateStatus("thinking...");
+                  updateStatus("thinking");
                 }
               } else if (payload.text_delta) {
                 botMsg.text += payload.text_delta;
@@ -2220,24 +2349,23 @@
                 updateStatus("");
                 scheduleRender();
               } else if (payload.step_type === "agent_response" && payload.state === "ACTIVE") {
-                updateStatus("thinking...");
-              } else if (
-                payload.step_type &&
-                !["user_input", "agent_response", "system_message", "ephemeral_message", "checkpoint"].includes(payload.step_type)
-              ) {
-                updateStatus(payload.step_type + (payload.state ? ": " + payload.state.toLowerCase() : ""));
+                if (!(botMsg.text || "").trim()) updateStatus("thinking");
               }
             } else if (evName === "done") {
-              if (payload.conversation_id) state.convId = payload.conversation_id;
+              if (payload.conversation_id) setSessionConvId(payload.conversation_id);
               if (typeof payload.duration_seconds === "number") {
                 botMsg.duration = payload.duration_seconds.toFixed(1) + "s";
-                if (metaEl) metaEl.textContent = `${botMsg.time} · ${botMsg.duration}`;
+                const dom = ensureDom();
+                if (dom && dom.metaEl) dom.metaEl.textContent = `${botMsg.time} · ${botMsg.duration}`;
               }
               if (!botMsg.text && payload.response) {
                 botMsg.text = payload.response;
-                dirty = true;
+                session.dirty = true;
               }
-              if ((botMsg.text || "").trim()) collapseToolsGroup();
+              if ((botMsg.text || "").trim()) {
+                collapseThinkingGroup();
+                collapseToolsGroup();
+              }
               updateStatus("");
               flushRender(true);
             } else if (evName === "error") {
@@ -2253,15 +2381,17 @@
           checkHealth();
         }
       } finally {
+        state.activeStreams.delete(session.key);
         stopSpinner();
-        if (renderTimer) {
-          clearTimeout(renderTimer);
-          renderTimer = null;
+        stopRenderTimer();
+        if (isAttached()) {
+          flushRender(true);
+          state.currentSession = null;
+          setStreaming(false);
+          saveHistory();
         }
-        flushRender(true);
-        setStreaming(false);
-        state.abortController = null;
-        saveHistory();
+        renderRecentConvos();
+        renderSidebarList();
         loadAllConversations();
       }
     }
@@ -2270,7 +2400,9 @@
     els.composer.addEventListener("submit", (e) => {
       e.preventDefault();
       if (state.streaming) {
-        if (state.abortController) state.abortController.abort();
+        if (state.currentSession && state.currentSession.abortController) {
+          state.currentSession.abortController.abort();
+        }
         return;
       }
       const text = els.prompt.value.trim();
@@ -2294,7 +2426,8 @@
     });
 
     els.newBtn.addEventListener("click", () => {
-      if (state.streaming && state.abortController) state.abortController.abort();
+      detachCurrentSession();
+      setStreaming(false);
       state.convId = "";
       state.history = [];
       state.pageIndex = 0;
@@ -2360,9 +2493,10 @@
       btn.className = "conv-item" + (item.id === state.convId ? " current" : "");
       btn.dataset.convId = item.id;
       const curTag = item.id === state.convId ? " · current" : "";
+      const liveTag = isConvStreaming(item.id) ? " · running" : "";
       btn.innerHTML =
         `<div class="conv-title">${escapeHtml(item.title || item.id.slice(0, 8))}</div>` +
-        `<div class="conv-meta"><span>${escapeHtml(item.modified || "")}${curTag}</span><span>${escapeHtml(item.size || "")}</span></div>` +
+        `<div class="conv-meta"><span>${escapeHtml(item.modified || "")}${curTag}${liveTag}</span><span>${escapeHtml(item.size || "")}</span></div>` +
         (item.snippet ? `<div class="conv-snippet">${escapeHtml(item.snippet)}</div>` : "");
       return btn;
     }
@@ -2383,7 +2517,7 @@
         btn.className = "recent-conv-btn" + (item.id === state.convId ? " current" : "");
         btn.dataset.convId = item.id;
         const label = item.title || item.id.slice(0, 8);
-        btn.textContent = label;
+        btn.textContent = (isConvStreaming(item.id) ? "● " : "") + label;
         btn.title = label;
         els.recentConvos.appendChild(btn);
       }
@@ -2499,7 +2633,27 @@
       }
     }
 
+    let loadConvSeq = 0;
+
     async function loadConversationById(convId) {
+      const seq = ++loadConvSeq;
+      const existingSession = state.activeStreams.get(convId);
+      if (existingSession) {
+        state.convId = existingSession.convId;
+        state.history = existingSession.history;
+        state.pageIndex = Math.max(0, getPages().length - 1);
+        saveHistory();
+        els.searchPanel.classList.remove("open");
+        closeSidebar();
+        detachCurrentSession();
+        state.currentSession = existingSession;
+        setStreaming(true);
+        renderAll(state.viewMode === "paged");
+        renderRecentConvos();
+        renderSidebarList();
+        return;
+      }
+
       const base = state.bridgeUrl.replace(/\/+$/, "");
       const fromSearch = els.searchPanel.classList.contains("open");
       if (fromSearch) {
@@ -2509,7 +2663,14 @@
         const res = await fetch(`${base}/conversations/${encodeURIComponent(convId)}`, { method: "GET" });
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
-        if (state.streaming && state.abortController) state.abortController.abort();
+        if (seq !== loadConvSeq) return;
+        const activeNow = state.activeStreams.get(convId);
+        if (activeNow) {
+          loadConversationById(convId);
+          return;
+        }
+        detachCurrentSession();
+        setStreaming(false);
         state.convId = data.id || convId;
         state.history = mergeUnrespondedTurns(Array.isArray(data.messages) ? data.messages : []);
         state.pageIndex = Math.max(0, getPages().length - 1);
@@ -2520,6 +2681,7 @@
         renderRecentConvos();
         renderSidebarList();
       } catch (err) {
+        if (seq !== loadConvSeq) return;
         if (fromSearch) {
           els.searchResults.innerHTML = `<div class="search-empty">Failed to load conversation (${escapeHtml(err.message)}).</div>`;
         } else {
