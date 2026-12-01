@@ -774,44 +774,27 @@
         <button id="search-btn" class="icon-btn" type="button" aria-label="Search conversations" title="Search conversations">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
         </button>
-        <button id="new-btn" type="button" title="Start new conversation">New</button>
-        <button id="settings-btn" type="button" title="Settings">Set</button>
+        <button id="new-btn" class="icon-btn" type="button" aria-label="New conversation" title="New conversation">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+        </button>
       </div>
     </header>
 
     <section id="search-panel" aria-label="Search conversations">
       <div class="search-bar">
         <input id="search-input" type="search" placeholder="Search conversations..." autocomplete="off" />
-        <button id="search-close" type="button">Close</button>
+        <button id="search-close" class="icon-btn" type="button" aria-label="Close search" title="Close search">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+        </button>
       </div>
       <div id="search-results"></div>
     </section>
 
-    <section id="settings">
-      <div class="setting-row">
-        <label for="bridge-url">Bridge URL</label>
-        <input id="bridge-url" type="text" placeholder="http://127.0.0.1:8765" />
-      </div>
-      <div class="setting-row">
-        <label for="cwd-input">Working Directory (optional)</label>
-        <input id="cwd-input" type="text" placeholder="Default bridge cwd" />
-      </div>
-      <div class="setting-row setting-inline">
-        <label style="margin:0;">Text:</label>
-        <button type="button" data-size="s">S</button>
-        <button type="button" data-size="m">M</button>
-        <button type="button" data-size="l">L</button>
-        <button type="button" id="font-toggle">Sans / Serif</button>
-        <button type="button" id="save-settings" class="primary">Save &amp; Check</button>
-      </div>
-      <div class="setting-row">
-        <span class="setting-meta">Chat ID: <span id="conv-id-label">(new)</span></span>
-      </div>
-    </section>
-
     <div id="offline-banner">
       <div>Bridge offline. Run <code>python3 ~/agy-eink/bridge.py</code></div>
-      <button id="retry-btn" type="button">Retry</button>
+      <button id="retry-btn" class="icon-btn" type="button" aria-label="Retry connection" title="Retry connection">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+      </button>
     </div>
 
     <div class="nav-bar">
@@ -856,13 +839,6 @@
       searchClose: document.getElementById("search-close"),
       searchResults: document.getElementById("search-results"),
       newBtn: document.getElementById("new-btn"),
-      settingsBtn: document.getElementById("settings-btn"),
-      settings: document.getElementById("settings"),
-      bridgeUrl: document.getElementById("bridge-url"),
-      cwdInput: document.getElementById("cwd-input"),
-      saveSettings: document.getElementById("save-settings"),
-      fontToggle: document.getElementById("font-toggle"),
-      convIdLabel: document.getElementById("conv-id-label"),
       offlineBanner: document.getElementById("offline-banner"),
       retryBtn: document.getElementById("retry-btn"),
       messages: document.getElementById("messages"),
@@ -915,10 +891,6 @@
     if (localStorage.getItem(LS_KEYS.serif) === "1") {
       document.body.classList.add("font-serif");
     }
-
-    els.bridgeUrl.value = state.bridgeUrl;
-    els.cwdInput.value = state.cwd;
-    els.convIdLabel.textContent = state.convId || "(new)";
 
     function escapeHtml(s) {
       return s
@@ -1186,7 +1158,6 @@
         localStorage.setItem(LS_KEYS.history, JSON.stringify(state.history.slice(-60)));
         localStorage.setItem(LS_KEYS.convId, state.convId);
       } catch (_) {}
-      els.convIdLabel.textContent = state.convId || "(new)";
     }
 
     function toolPreview(tool) {
@@ -1254,6 +1225,8 @@
       return det;
     }
 
+    const ICON_RETRY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>';
+
     function createErrorEl(errorText) {
       const er = document.createElement("div");
       er.className = "msg-error";
@@ -1262,9 +1235,11 @@
       txt.textContent = errorText;
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "msg-retry-btn";
+      btn.className = "icon-btn msg-retry-btn";
       btn.setAttribute("data-retry-msg", "");
-      btn.textContent = "Retry";
+      btn.setAttribute("aria-label", "Retry");
+      btn.setAttribute("title", "Retry");
+      btn.innerHTML = ICON_RETRY;
       if (state.streaming) btn.disabled = true;
       er.appendChild(txt);
       er.appendChild(btn);
@@ -1747,11 +1722,6 @@
       else if (e.key === "ArrowRight") goToPage(state.pageIndex + 1);
     });
 
-    els.settingsBtn.addEventListener("click", () => {
-      els.searchPanel.classList.remove("open");
-      els.settings.classList.toggle("open");
-    });
-
     // Conversation search & load
     let searchTimer = null;
     let searchSeq = 0;
@@ -1810,7 +1780,6 @@
     }
 
     function openSearchPanel() {
-      els.settings.classList.remove("open");
       const isOpen = els.searchPanel.classList.toggle("open");
       if (isOpen) {
         fetchConversations(els.searchInput.value.trim());
@@ -1845,29 +1814,6 @@
       const item = e.target.closest(".conv-item");
       if (!item || !item.dataset.convId) return;
       loadConversationById(item.dataset.convId);
-    });
-
-    els.saveSettings.addEventListener("click", () => {
-      state.bridgeUrl = (els.bridgeUrl.value || "http://127.0.0.1:8765").trim();
-      state.cwd = (els.cwdInput.value || "").trim();
-      localStorage.setItem(LS_KEYS.bridge, state.bridgeUrl);
-      localStorage.setItem(LS_KEYS.cwd, state.cwd);
-      els.settings.classList.remove("open");
-      checkHealth();
-    });
-
-    document.querySelectorAll("[data-size]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const s = btn.getAttribute("data-size");
-        document.body.classList.remove("size-s", "size-m", "size-l");
-        document.body.classList.add("size-" + s);
-        localStorage.setItem(LS_KEYS.size, s);
-      });
-    });
-
-    els.fontToggle.addEventListener("click", () => {
-      const isSerif = document.body.classList.toggle("font-serif");
-      localStorage.setItem(LS_KEYS.serif, isSerif ? "1" : "0");
     });
 
     els.retryBtn.addEventListener("click", checkHealth);
