@@ -216,6 +216,43 @@
       gap: 6px;
     }
 
+    .sidebar-search {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--divider);
+      background: #f9f9f9;
+      flex-shrink: 0;
+    }
+
+    #sidebar-search {
+      flex: 1 1 auto;
+      min-width: 0;
+      padding: 6px 10px;
+      font-family: inherit;
+      font-size: 13px;
+      color: var(--fg);
+      background: var(--bg);
+      border: 1px solid var(--border-soft);
+      border-radius: 4px;
+    }
+
+    #sidebar-search:focus {
+      outline: none;
+      border-color: var(--fg);
+    }
+
+    #sidebar-search-clear {
+      display: none;
+      width: 28px;
+      height: 28px;
+    }
+
+    #sidebar-search-clear.visible {
+      display: inline-flex;
+    }
+
     #sidebar-list {
       flex: 1 1 auto;
       overflow-y: auto;
@@ -321,48 +358,7 @@
       word-break: break-all;
     }
 
-    /* Conversation search drawer */
-    #search-panel {
-      display: none;
-      border-bottom: 1px solid var(--divider);
-      background: #f6f6f6;
-      flex-shrink: 0;
-    }
-
-    #search-panel.open {
-      display: block;
-    }
-
-    .search-bar {
-      display: flex;
-      gap: 6px;
-      padding: 10px 14px;
-      border-bottom: 1px solid var(--divider);
-    }
-
-    #search-input {
-      flex: 1 1 auto;
-      min-width: 0;
-      padding: 6px 10px;
-      font-family: inherit;
-      font-size: 14px;
-      color: var(--fg);
-      background: var(--bg);
-      border: 1px solid var(--border-soft);
-      border-radius: 4px;
-    }
-
-    #search-input:focus {
-      outline: none;
-      border-color: var(--fg);
-    }
-
-    #search-results {
-      max-height: 52dvh;
-      overflow-y: auto;
-      background: var(--bg);
-    }
-
+    /* Conversation list items */
     .conv-item {
       display: block;
       width: 100%;
@@ -1084,6 +1080,12 @@
         </button>
       </div>
     </div>
+    <div class="sidebar-search">
+      <input id="sidebar-search" type="search" placeholder="Search conversations..." autocomplete="off" aria-label="Search conversations" />
+      <button id="sidebar-search-clear" class="icon-btn" type="button" aria-label="Clear search" title="Clear search">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+      </button>
+    </div>
     <div id="sidebar-list"></div>
   </aside>
 
@@ -1100,9 +1102,6 @@
           </div>
         </div>
         <div class="header-actions">
-          <button id="search-btn" class="icon-btn" type="button" aria-label="Search conversations" title="Search conversations">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
-          </button>
           <button id="new-btn" class="icon-btn" type="button" aria-label="New conversation" title="New conversation">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
           </button>
@@ -1110,16 +1109,6 @@
       </div>
       <nav id="recent-convos" class="recent-convos" aria-label="Recent conversations"></nav>
     </header>
-
-    <section id="search-panel" aria-label="Search conversations">
-      <div class="search-bar">
-        <input id="search-input" type="search" placeholder="Search conversations..." autocomplete="off" />
-        <button id="search-close" class="icon-btn" type="button" aria-label="Close search" title="Close search">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
-        </button>
-      </div>
-      <div id="search-results"></div>
-    </section>
 
     <div id="offline-banner">
       <div>Bridge offline. Run <code>python3 ~/agy-eink/bridge.py</code></div>
@@ -1173,11 +1162,8 @@
       sidebarRefresh: document.getElementById("sidebar-refresh"),
       sidebarList: document.getElementById("sidebar-list"),
       sidebarCount: document.getElementById("sidebar-count"),
-      searchBtn: document.getElementById("search-btn"),
-      searchPanel: document.getElementById("search-panel"),
-      searchInput: document.getElementById("search-input"),
-      searchClose: document.getElementById("search-close"),
-      searchResults: document.getElementById("search-results"),
+      sidebarSearch: document.getElementById("sidebar-search"),
+      sidebarSearchClear: document.getElementById("sidebar-search-clear"),
       newBtn: document.getElementById("new-btn"),
       offlineBanner: document.getElementById("offline-banner"),
       retryBtn: document.getElementById("retry-btn"),
@@ -2486,6 +2472,10 @@
 
     // Recent conversations bar & left sidebar
     let allConvosSeq = 0;
+    let searchTimer = null;
+    let searchSeq = 0;
+    let sidebarSearchQuery = "";
+    let sidebarSearchResults = null;
 
     function buildConvItemEl(item) {
       const btn = document.createElement("button");
@@ -2524,10 +2514,14 @@
     }
 
     function renderSidebarList() {
-      const list = state.conversations;
+      const isSearching = Boolean(sidebarSearchQuery);
+      const list = isSearching ? (sidebarSearchResults || []) : state.conversations;
       els.sidebarCount.textContent = list.length ? `(${list.length})` : "";
       if (!list.length) {
-        els.sidebarList.innerHTML = `<div class="search-empty">${state.convosLoaded ? "No conversations found." : "Loading..."}</div>`;
+        const msg = isSearching
+          ? (sidebarSearchResults === null ? "Searching..." : "No matching conversations.")
+          : (state.convosLoaded ? "No conversations found." : "Loading...");
+        els.sidebarList.innerHTML = `<div class="search-empty">${msg}</div>`;
         return;
       }
       els.sidebarList.innerHTML = "";
@@ -2538,7 +2532,7 @@
 
     async function loadAllConversations(showLoading = false) {
       const seq = ++allConvosSeq;
-      if (showLoading && !state.conversations.length) {
+      if (showLoading && !state.conversations.length && !sidebarSearchQuery) {
         els.sidebarList.innerHTML = '<div class="search-empty">Loading...</div>';
       }
       const base = state.bridgeUrl.replace(/\/+$/, "");
@@ -2553,25 +2547,58 @@
           localStorage.setItem(LS_KEYS.convosCache, JSON.stringify(state.conversations.slice(0, 200)));
         } catch (_) {}
         renderRecentConvos();
-        renderSidebarList();
+        if (!sidebarSearchQuery) renderSidebarList();
       } catch (err) {
         if (seq !== allConvosSeq) return;
         if (!state.conversations.length) {
-          els.sidebarList.innerHTML = `<div class="search-empty">Could not load conversations (${escapeHtml(err.message)}).</div>`;
+          if (!sidebarSearchQuery) {
+            els.sidebarList.innerHTML = `<div class="search-empty">Could not load conversations (${escapeHtml(err.message)}).</div>`;
+          }
           els.recentConvos.innerHTML = '<div class="recent-conv-empty">Recent conversations unavailable</div>';
         }
       }
     }
 
+    async function searchSidebarConversations(query) {
+      sidebarSearchQuery = query;
+      els.sidebarSearchClear.classList.toggle("visible", Boolean(query));
+      if (!query) {
+        searchSeq++;
+        sidebarSearchResults = null;
+        renderSidebarList();
+        return;
+      }
+      const seq = ++searchSeq;
+      sidebarSearchResults = null;
+      els.sidebarCount.textContent = "";
+      els.sidebarList.innerHTML = '<div class="search-empty">Searching...</div>';
+      const base = state.bridgeUrl.replace(/\/+$/, "");
+      const url = `${base}/conversations?limit=50&q=${encodeURIComponent(query)}`;
+      try {
+        const res = await fetch(url, { method: "GET" });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+        if (seq !== searchSeq) return;
+        sidebarSearchResults = Array.isArray(data.conversations) ? data.conversations : [];
+        renderSidebarList();
+      } catch (err) {
+        if (seq !== searchSeq) return;
+        els.sidebarList.innerHTML = `<div class="search-empty">Could not search conversations (${escapeHtml(err.message)}).</div>`;
+      }
+    }
+
     function openSidebar() {
-      els.searchPanel.classList.remove("open");
       els.sidebar.classList.add("open");
       els.sidebarBackdrop.classList.add("open");
       els.sidebar.setAttribute("aria-hidden", "false");
       els.sidebarBackdrop.setAttribute("aria-hidden", "false");
       els.sidebarBtn.setAttribute("aria-expanded", "true");
-      renderSidebarList();
-      loadAllConversations(true);
+      if (sidebarSearchQuery) {
+        searchSidebarConversations(sidebarSearchQuery);
+      } else {
+        renderSidebarList();
+        loadAllConversations(true);
+      }
     }
 
     function closeSidebar() {
@@ -2580,6 +2607,7 @@
       els.sidebar.setAttribute("aria-hidden", "true");
       els.sidebarBackdrop.setAttribute("aria-hidden", "true");
       els.sidebarBtn.setAttribute("aria-expanded", "false");
+      els.sidebarSearch.blur();
     }
 
     function toggleSidebar() {
@@ -2590,7 +2618,50 @@
     els.sidebarBtn.addEventListener("click", toggleSidebar);
     els.sidebarClose.addEventListener("click", closeSidebar);
     els.sidebarBackdrop.addEventListener("click", closeSidebar);
-    els.sidebarRefresh.addEventListener("click", () => loadAllConversations(true));
+    els.sidebarRefresh.addEventListener("click", () => {
+      if (sidebarSearchQuery) {
+        searchSidebarConversations(sidebarSearchQuery);
+      } else {
+        loadAllConversations(true);
+      }
+    });
+
+    els.sidebarSearch.addEventListener("input", () => {
+      const q = els.sidebarSearch.value.trim();
+      els.sidebarSearchClear.classList.toggle("visible", Boolean(els.sidebarSearch.value));
+      if (searchTimer) clearTimeout(searchTimer);
+      if (!q) {
+        searchSidebarConversations("");
+        return;
+      }
+      searchTimer = setTimeout(() => {
+        searchSidebarConversations(q);
+      }, 220);
+    });
+
+    els.sidebarSearch.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        if (els.sidebarSearch.value) {
+          els.sidebarSearch.value = "";
+          if (searchTimer) clearTimeout(searchTimer);
+          searchSidebarConversations("");
+        } else {
+          closeSidebar();
+        }
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        if (searchTimer) clearTimeout(searchTimer);
+        searchSidebarConversations(els.sidebarSearch.value.trim());
+      }
+    });
+
+    els.sidebarSearchClear.addEventListener("click", () => {
+      els.sidebarSearch.value = "";
+      if (searchTimer) clearTimeout(searchTimer);
+      searchSidebarConversations("");
+      els.sidebarSearch.focus();
+    });
 
     els.sidebarList.addEventListener("click", (e) => {
       const item = e.target.closest(".conv-item");
@@ -2604,35 +2675,7 @@
       loadConversationById(btn.dataset.convId);
     });
 
-    // Conversation search & load
-    let searchTimer = null;
-    let searchSeq = 0;
-
-    async function fetchConversations(query = "") {
-      const seq = ++searchSeq;
-      els.searchResults.innerHTML = '<div class="search-empty">Loading...</div>';
-      const base = state.bridgeUrl.replace(/\/+$/, "");
-      const url = `${base}/conversations?limit=50&q=${encodeURIComponent(query)}`;
-      try {
-        const res = await fetch(url, { method: "GET" });
-        if (!res.ok) throw new Error("HTTP " + res.status);
-        const data = await res.json();
-        if (seq !== searchSeq) return;
-        const list = Array.isArray(data.conversations) ? data.conversations : [];
-        if (!list.length) {
-          els.searchResults.innerHTML = '<div class="search-empty">No matching conversations.</div>';
-          return;
-        }
-        els.searchResults.innerHTML = "";
-        for (const item of list) {
-          els.searchResults.appendChild(buildConvItemEl(item));
-        }
-      } catch (err) {
-        if (seq !== searchSeq) return;
-        els.searchResults.innerHTML = `<div class="search-empty">Could not load conversations (${escapeHtml(err.message)}).</div>`;
-      }
-    }
-
+    // Conversation load
     let loadConvSeq = 0;
 
     async function loadConversationById(convId) {
@@ -2643,7 +2686,6 @@
         state.history = existingSession.history;
         state.pageIndex = Math.max(0, getPages().length - 1);
         saveHistory();
-        els.searchPanel.classList.remove("open");
         closeSidebar();
         detachCurrentSession();
         state.currentSession = existingSession;
@@ -2655,9 +2697,9 @@
       }
 
       const base = state.bridgeUrl.replace(/\/+$/, "");
-      const fromSearch = els.searchPanel.classList.contains("open");
-      if (fromSearch) {
-        els.searchResults.innerHTML = '<div class="search-empty">Loading conversation...</div>';
+      const fromSidebar = els.sidebar.classList.contains("open");
+      if (fromSidebar) {
+        els.sidebarList.innerHTML = '<div class="search-empty">Loading conversation...</div>';
       }
       try {
         const res = await fetch(`${base}/conversations/${encodeURIComponent(convId)}`, { method: "GET" });
@@ -2675,58 +2717,19 @@
         state.history = mergeUnrespondedTurns(Array.isArray(data.messages) ? data.messages : []);
         state.pageIndex = Math.max(0, getPages().length - 1);
         saveHistory();
-        els.searchPanel.classList.remove("open");
         closeSidebar();
         renderAll(state.viewMode === "paged");
         renderRecentConvos();
         renderSidebarList();
       } catch (err) {
         if (seq !== loadConvSeq) return;
-        if (fromSearch) {
-          els.searchResults.innerHTML = `<div class="search-empty">Failed to load conversation (${escapeHtml(err.message)}).</div>`;
+        if (fromSidebar) {
+          els.sidebarList.innerHTML = `<div class="search-empty">Failed to load conversation (${escapeHtml(err.message)}).</div>`;
         } else {
           checkHealth();
         }
       }
     }
-
-    function openSearchPanel() {
-      closeSidebar();
-      const isOpen = els.searchPanel.classList.toggle("open");
-      if (isOpen) {
-        fetchConversations(els.searchInput.value.trim());
-        els.searchInput.focus();
-      }
-    }
-
-    els.searchBtn.addEventListener("click", openSearchPanel);
-    els.searchClose.addEventListener("click", () => {
-      els.searchPanel.classList.remove("open");
-    });
-
-    els.searchInput.addEventListener("input", () => {
-      if (searchTimer) clearTimeout(searchTimer);
-      searchTimer = setTimeout(() => {
-        fetchConversations(els.searchInput.value.trim());
-      }, 220);
-    });
-
-    els.searchInput.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
-        els.searchPanel.classList.remove("open");
-        els.searchInput.blur();
-      } else if (e.key === "Enter") {
-        e.preventDefault();
-        if (searchTimer) clearTimeout(searchTimer);
-        fetchConversations(els.searchInput.value.trim());
-      }
-    });
-
-    els.searchResults.addEventListener("click", (e) => {
-      const item = e.target.closest(".conv-item");
-      if (!item || !item.dataset.convId) return;
-      loadConversationById(item.dataset.convId);
-    });
 
     els.retryBtn.addEventListener("click", checkHealth);
 
