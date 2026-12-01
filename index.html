@@ -97,6 +97,7 @@
 
     .header-actions {
       display: flex;
+      align-items: center;
       gap: 6px;
     }
 
@@ -192,6 +193,104 @@
       font-size: 12px;
       color: var(--subtle-text);
       word-break: break-all;
+    }
+
+    /* Conversation search drawer */
+    #search-panel {
+      display: none;
+      border-bottom: 1px solid var(--divider);
+      background: #f6f6f6;
+      flex-shrink: 0;
+    }
+
+    #search-panel.open {
+      display: block;
+    }
+
+    .search-bar {
+      display: flex;
+      gap: 6px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--divider);
+    }
+
+    #search-input {
+      flex: 1 1 auto;
+      min-width: 0;
+      padding: 6px 10px;
+      font-family: inherit;
+      font-size: 14px;
+      color: var(--fg);
+      background: var(--bg);
+      border: 1px solid var(--border-soft);
+      border-radius: 4px;
+    }
+
+    #search-input:focus {
+      outline: none;
+      border-color: var(--fg);
+    }
+
+    #search-results {
+      max-height: 52dvh;
+      overflow-y: auto;
+      background: var(--bg);
+    }
+
+    .conv-item {
+      display: block;
+      width: 100%;
+      text-align: left;
+      background: var(--bg);
+      border: none;
+      border-bottom: 1px solid #e2e2e2;
+      border-radius: 0;
+      padding: 10px 14px;
+      font-weight: 400;
+      cursor: pointer;
+    }
+
+    .conv-item:last-child {
+      border-bottom: none;
+    }
+
+    .conv-item:active {
+      background: var(--surface);
+    }
+
+    .conv-item.current {
+      background: #f2f2f2;
+    }
+
+    .conv-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--fg);
+      line-height: 1.35;
+      margin-bottom: 2px;
+    }
+
+    .conv-meta {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--subtle-text);
+    }
+
+    .conv-snippet {
+      margin-top: 4px;
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.35;
+    }
+
+    .search-empty {
+      padding: 16px 14px;
+      font-size: 13px;
+      color: var(--subtle-text);
+      text-align: center;
     }
 
     /* Offline banner */
@@ -493,6 +592,22 @@
       font-family: var(--font-mono);
       font-size: 12px;
       font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .msg-error-text {
+      min-width: 0;
+      word-break: break-word;
+    }
+
+    .msg-retry-btn {
+      flex-shrink: 0;
+      padding: 4px 10px;
+      font-size: 12px;
+      font-family: var(--font-body);
     }
 
     /* Live HTML/CSS/JS widget container */
@@ -656,10 +771,21 @@
         <span id="status-pill" class="status-pill offline">OFFLINE</span>
       </div>
       <div class="header-actions">
+        <button id="search-btn" class="icon-btn" type="button" aria-label="Search conversations" title="Search conversations">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
+        </button>
         <button id="new-btn" type="button" title="Start new conversation">New</button>
         <button id="settings-btn" type="button" title="Settings">Set</button>
       </div>
     </header>
+
+    <section id="search-panel" aria-label="Search conversations">
+      <div class="search-bar">
+        <input id="search-input" type="search" placeholder="Search conversations..." autocomplete="off" />
+        <button id="search-close" type="button">Close</button>
+      </div>
+      <div id="search-results"></div>
+    </section>
 
     <section id="settings">
       <div class="setting-row">
@@ -724,6 +850,11 @@
 
     const els = {
       statusPill: document.getElementById("status-pill"),
+      searchBtn: document.getElementById("search-btn"),
+      searchPanel: document.getElementById("search-panel"),
+      searchInput: document.getElementById("search-input"),
+      searchClose: document.getElementById("search-close"),
+      searchResults: document.getElementById("search-results"),
       newBtn: document.getElementById("new-btn"),
       settingsBtn: document.getElementById("settings-btn"),
       settings: document.getElementById("settings"),
@@ -1123,9 +1254,29 @@
       return det;
     }
 
-    function createMessageEl(msg) {
+    function createErrorEl(errorText) {
+      const er = document.createElement("div");
+      er.className = "msg-error";
+      const txt = document.createElement("span");
+      txt.className = "msg-error-text";
+      txt.textContent = errorText;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "msg-retry-btn";
+      btn.setAttribute("data-retry-msg", "");
+      btn.textContent = "Retry";
+      if (state.streaming) btn.disabled = true;
+      er.appendChild(txt);
+      er.appendChild(btn);
+      return er;
+    }
+
+    function createMessageEl(msg, msgIndex) {
       const div = document.createElement("article");
       div.className = "msg " + msg.role;
+      if (typeof msgIndex === "number" && msgIndex >= 0) {
+        div.dataset.msgIndex = String(msgIndex);
+      }
 
       const head = document.createElement("div");
       head.className = "msg-head";
@@ -1162,10 +1313,7 @@
       }
 
       if (msg.error) {
-        const er = document.createElement("div");
-        er.className = "msg-error";
-        er.textContent = msg.error;
-        div.appendChild(er);
+        div.appendChild(createErrorEl(msg.error));
       }
 
       return div;
@@ -1220,7 +1368,7 @@
         ? (getPages()[state.pageIndex] || [])
         : state.history;
       for (const msg of list) {
-        els.messages.appendChild(createMessageEl(msg));
+        els.messages.appendChild(createMessageEl(msg, state.history.indexOf(msg)));
       }
       if (scrollTop) {
         window.scrollTo(0, 0);
@@ -1262,20 +1410,55 @@
       els.sendBtn.setAttribute("aria-label", active ? "Stop" : "Send");
       els.sendBtn.setAttribute("title", active ? "Stop" : "Send");
       els.prompt.disabled = active;
+      els.messages.querySelectorAll("[data-retry-msg]").forEach((btn) => {
+        btn.disabled = active;
+      });
     }
 
-    async function sendPrompt(text) {
-      const userMsg = { role: "user", text, time: nowTime() };
-      const botMsg = { role: "assistant", text: "", time: nowTime(), duration: "", tools: [], status: "thinking...", error: "" };
-      state.history.push(userMsg, botMsg);
-      state.pageIndex = Math.max(0, getPages().length - 1);
+    async function sendPrompt(text, retryBotIndex = -1) {
+      let botMsg;
+      let botIdx;
+      const isRetry =
+        retryBotIndex >= 0 &&
+        state.history[retryBotIndex] &&
+        state.history[retryBotIndex].role === "assistant";
+
+      if (isRetry) {
+        botIdx = retryBotIndex;
+        botMsg = state.history[botIdx];
+        botMsg.text = "";
+        botMsg.time = nowTime();
+        botMsg.duration = "";
+        botMsg.tools = [];
+        botMsg.status = "thinking...";
+        botMsg.error = "";
+        const pages = getPages();
+        const foundPage = pages.findIndex((p) => p.includes(botMsg));
+        if (foundPage >= 0) state.pageIndex = foundPage;
+      } else {
+        const userMsg = { role: "user", text, time: nowTime() };
+        botMsg = { role: "assistant", text: "", time: nowTime(), duration: "", tools: [], status: "thinking...", error: "" };
+        state.history.push(userMsg, botMsg);
+        botIdx = state.history.length - 1;
+        state.pageIndex = Math.max(0, getPages().length - 1);
+      }
+
+      saveHistory();
       renderAll(state.viewMode === "paged");
 
-      const botEl = els.messages.lastElementChild;
+      const botEl = els.messages.querySelector(`article.msg[data-msg-index="${botIdx}"]`) || els.messages.lastElementChild;
       const metaEl = botEl.querySelector(".msg-meta");
       const toolsBox = botEl.querySelector(".msg-tools");
       const bodyEl = botEl.querySelector(".msg-body");
       let statusEl = botEl.querySelector(".msg-status");
+
+      const setBotError = (errText) => {
+        botMsg.error = errText;
+        updateStatus("");
+        const prevEr = botEl.querySelector(".msg-error");
+        if (prevEr) prevEr.remove();
+        botEl.appendChild(createErrorEl(botMsg.error));
+      };
 
       let fallbackToolIdx = 10000;
       const upsertTool = (payload) => {
@@ -1461,12 +1644,7 @@
               updateStatus("");
               flushRender(true);
             } else if (evName === "error") {
-              botMsg.error = payload.error || "Unknown error";
-              updateStatus("");
-              const er = document.createElement("div");
-              er.className = "msg-error";
-              er.textContent = botMsg.error;
-              botEl.appendChild(er);
+              setBotError(payload.error || "Unknown error");
             }
           }
         }
@@ -1474,12 +1652,7 @@
         if (err.name === "AbortError") {
           updateStatus("stopped", false);
         } else {
-          botMsg.error = "Connection failed: " + err.message;
-          updateStatus("");
-          const er = document.createElement("div");
-          er.className = "msg-error";
-          er.textContent = botMsg.error;
-          botEl.appendChild(er);
+          setBotError("Connection failed: " + err.message);
           checkHealth();
         }
       } finally {
@@ -1575,7 +1748,103 @@
     });
 
     els.settingsBtn.addEventListener("click", () => {
+      els.searchPanel.classList.remove("open");
       els.settings.classList.toggle("open");
+    });
+
+    // Conversation search & load
+    let searchTimer = null;
+    let searchSeq = 0;
+
+    async function fetchConversations(query = "") {
+      const seq = ++searchSeq;
+      els.searchResults.innerHTML = '<div class="search-empty">Loading...</div>';
+      const base = state.bridgeUrl.replace(/\/+$/, "");
+      const url = `${base}/conversations?limit=50&q=${encodeURIComponent(query)}`;
+      try {
+        const res = await fetch(url, { method: "GET" });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+        if (seq !== searchSeq) return;
+        const list = Array.isArray(data.conversations) ? data.conversations : [];
+        if (!list.length) {
+          els.searchResults.innerHTML = '<div class="search-empty">No matching conversations.</div>';
+          return;
+        }
+        els.searchResults.innerHTML = "";
+        for (const item of list) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "conv-item" + (item.id === state.convId ? " current" : "");
+          btn.dataset.convId = item.id;
+          const curTag = item.id === state.convId ? " · current" : "";
+          btn.innerHTML =
+            `<div class="conv-title">${escapeHtml(item.title || item.id.slice(0, 8))}</div>` +
+            `<div class="conv-meta"><span>${escapeHtml(item.modified || "")}${curTag}</span><span>${escapeHtml(item.size || "")}</span></div>` +
+            (item.snippet ? `<div class="conv-snippet">${escapeHtml(item.snippet)}</div>` : "");
+          els.searchResults.appendChild(btn);
+        }
+      } catch (err) {
+        if (seq !== searchSeq) return;
+        els.searchResults.innerHTML = `<div class="search-empty">Could not load conversations (${escapeHtml(err.message)}).</div>`;
+      }
+    }
+
+    async function loadConversationById(convId) {
+      const base = state.bridgeUrl.replace(/\/+$/, "");
+      els.searchResults.innerHTML = '<div class="search-empty">Loading conversation...</div>';
+      try {
+        const res = await fetch(`${base}/conversations/${encodeURIComponent(convId)}`, { method: "GET" });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+        if (state.streaming && state.abortController) state.abortController.abort();
+        state.convId = data.id || convId;
+        state.history = Array.isArray(data.messages) ? data.messages : [];
+        state.pageIndex = Math.max(0, getPages().length - 1);
+        saveHistory();
+        els.searchPanel.classList.remove("open");
+        renderAll(state.viewMode === "paged");
+      } catch (err) {
+        els.searchResults.innerHTML = `<div class="search-empty">Failed to load conversation (${escapeHtml(err.message)}).</div>`;
+      }
+    }
+
+    function openSearchPanel() {
+      els.settings.classList.remove("open");
+      const isOpen = els.searchPanel.classList.toggle("open");
+      if (isOpen) {
+        fetchConversations(els.searchInput.value.trim());
+        els.searchInput.focus();
+      }
+    }
+
+    els.searchBtn.addEventListener("click", openSearchPanel);
+    els.searchClose.addEventListener("click", () => {
+      els.searchPanel.classList.remove("open");
+    });
+
+    els.searchInput.addEventListener("input", () => {
+      if (searchTimer) clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => {
+        fetchConversations(els.searchInput.value.trim());
+      }, 220);
+    });
+
+    els.searchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        els.searchPanel.classList.remove("open");
+        els.searchInput.blur();
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        if (searchTimer) clearTimeout(searchTimer);
+        fetchConversations(els.searchInput.value.trim());
+      }
+    });
+
+    els.searchResults.addEventListener("click", (e) => {
+      const item = e.target.closest(".conv-item");
+      if (!item || !item.dataset.convId) return;
+      loadConversationById(item.dataset.convId);
     });
 
     els.saveSettings.addEventListener("click", () => {
@@ -1604,6 +1873,25 @@
     els.retryBtn.addEventListener("click", checkHealth);
 
     els.messages.addEventListener("click", (e) => {
+      const retryBtn = e.target.closest("[data-retry-msg]");
+      if (retryBtn) {
+        if (state.streaming) return;
+        const msgEl = retryBtn.closest("article.msg");
+        if (!msgEl) return;
+        const botIdx = Number(msgEl.dataset.msgIndex);
+        if (!Number.isInteger(botIdx) || botIdx < 1) return;
+        let userText = "";
+        for (let i = botIdx - 1; i >= 0; i--) {
+          if (state.history[i] && state.history[i].role === "user") {
+            userText = state.history[i].text || "";
+            break;
+          }
+        }
+        if (!userText.trim()) return;
+        sendPrompt(userText, botIdx);
+        return;
+      }
+
       const btn = e.target.closest("[data-toggle-src]");
       if (!btn) return;
       const box = btn.closest(".widget-box");

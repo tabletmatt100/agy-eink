@@ -10,15 +10,264 @@ Usage:
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 APP_DIR = Path(__file__).resolve().parent
 DEFAULT_CWD = os.getcwd()
+BRAIN_DIR = Path.home() / ".gemini" / "antigravity-cli" / "brain"
+
+CONV_LIST_RE = re.compile(
+    r"^([0-9a-fA-F-]{36})\s+([0-9.]+\s+[A-Za-z]+)\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+(\S+)\s*(.*)$"
+)
+USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>")
+UI_NOTE_RE = re.compile(r"^\[UI note:[\s\S]*?\]\s*")
+CONV_ID_RE = re.compile(r"^[0-9a-fA-F-]{8,64}$")
+
+
+def clean_user_text(raw: str) -> str:
+    if not raw:
+        return ""
+    m = USER_REQ_RE.search(raw)
+    text = m.group(1) if m else raw
+    text = UI_NOTE_RE.sub("", text.lstrip())
+    return text.strip()
+
+
+def format_local_time(iso_str: str) -> str:
+    if not iso_str:
+        return ""
+    try:
+        dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
+        return dt.astimezone().strftime("%H:%M")
+    except Exception:
+        return ""
+
+
+def get_transcript_path(conv_id: str, prefer_full: bool = True) -> Path | None:
+    logs_dir = BRAIN_DIR / conv_id / ".system_generated" / "logs"
+    names = ("transcript_full.jsonl", "transcript.jsonl") if prefer_full else ("transcript.jsonl", "transcript_full.jsonl")
+    for name in names:
+        p = logs_dir / name
+        if p.is_file():
+            return p
+    return None
+
+
+def extract_first_user_title(conv_id: str) -> str:
+    p = get_transcript_path(conv_id, prefer_full=False)
+    if not p:
+        return ""
+    try:
+        with p.open("r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if '"USER_INPUT"' not in line:
+                    continue
+                obj = json.loads(line)
+                if obj.get("type") == "USER_INPUT" and obj.get("source") == "USER_EXPLICIT":
+                    cleaned = clean_user_text(obj.get("content", ""))
+                    if cleaned:
+                        first_line = cleaned.splitlines()[0].strip()
+                        return first_line[:80] + ("…" if len(first_line) > 80 else "")
+    except Exception:
+        pass
+    return ""
+
+
+def search_transcript_snippet(conv_id: str, q_lower: str) -> str:
+    p = get_transcript_path(conv_id, prefer_full=False)
+    if not p:
+        return ""
+    try:
+        with p.open("r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if q_lower not in line.lower():
+                    continue
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                t = obj.get("type", "")
+                if t == "USER_INPUT" and obj.get("source") == "USER_EXPLICIT":
+                    text = clean_user_text(obj.get("content", ""))
+                elif t == "PLANNER_RESPONSE":
+                    text = (obj.get("content") or "").strip()
+                else:
+                    continue
+                idx = text.lower().find(q_lower)
+                if idx != -1:
+                    start = max(0, idx - 30)
+                    end = min(len(text), idx + len(q_lower) + 60)
+                    snippet = " ".join(text[start:end].split())
+                    if start > 0:
+                        snippet = "…" + snippet
+                    if end < len(text):
+                        snippet = snippet + "…"
+                    return snippet
+    except Exception:
+        pass
+    return ""
+
+
+def list_conversations(query: str = "", limit: int = 50) -> list[dict]:
+    items: list[dict] = []
+    try:
+        res = subprocess.run(
+            ["agy", "conversations", "list", "--limit", "0", "--sort", "age"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        for line in res.stdout.splitlines():
+            m = CONV_LIST_RE.match(line.strip())
+            if not m:
+                continue
+            conv_id, size, modified, status, title = m.groups()
+            title = title.strip()
+            if not title or title.startswith("[UI note:"):
+                clean_title = extract_first_user_title(conv_id)
+                if clean_title:
+                    title = clean_title
+            items.append(
+                {
+                    "id": conv_id,
+                    "size": size,
+                    "modified": modified,
+                    "status": status,
+                    "title": title or conv_id[:8],
+                    "snippet": "",
+                }
+            )
+    except Exception:
+        pass
+
+    # Most recently modified first
+    items.sort(key=lambda x: x["modified"], reverse=True)
+
+    q_lower = query.strip().lower()
+    if q_lower:
+        filtered: list[dict] = []
+        for item in items:
+            if q_lower in item["title"].lower() or q_lower in item["id"].lower():
+                filtered.append(item)
+            else:
+                snippet = search_transcript_snippet(item["id"], q_lower)
+                if snippet:
+                    item["snippet"] = snippet
+                    filtered.append(item)
+            if len(filtered) >= limit:
+                break
+        return filtered
+
+    return items[:limit]
+
+
+def unwrap_tool_args(args: dict | None) -> dict:
+    if not isinstance(args, dict):
+        return {}
+    out = {}
+    for k, v in args.items():
+        if isinstance(v, str) and len(v) >= 2 and v[0] == '"' and v[-1] == '"':
+            try:
+                out[k] = json.loads(v)
+                continue
+            except Exception:
+                pass
+        out[k] = v
+    return out
+
+
+def load_conversation(conv_id: str) -> dict | None:
+    if not CONV_ID_RE.match(conv_id):
+        return None
+    p = get_transcript_path(conv_id, prefer_full=True)
+    if not p:
+        return None
+
+    messages: list[dict] = []
+    current_bot: dict | None = None
+    pending_tools: list[dict] = []
+    first_user_title = ""
+
+    with p.open("r", encoding="utf-8", errors="replace") as f:
+        for raw_line in f:
+            raw_line = raw_line.strip()
+            if not raw_line:
+                continue
+            try:
+                obj = json.loads(raw_line)
+            except json.JSONDecodeError:
+                continue
+
+            step_type = obj.get("type", "")
+            step_idx = obj.get("step_index") or 0
+            ts = format_local_time(obj.get("created_at", ""))
+
+            if step_type == "USER_INPUT" and obj.get("source") == "USER_EXPLICIT":
+                text = clean_user_text(obj.get("content", ""))
+                if not text:
+                    continue
+                if not first_user_title:
+                    first_line = text.splitlines()[0].strip()
+                    first_user_title = first_line[:80]
+                messages.append({"role": "user", "text": text, "time": ts})
+                current_bot = None
+                pending_tools = []
+            elif step_type == "PLANNER_RESPONSE":
+                content = (obj.get("content") or "").strip()
+                tool_calls = obj.get("tool_calls") or []
+                if not content and not tool_calls:
+                    continue
+                if current_bot is None:
+                    current_bot = {
+                        "role": "assistant",
+                        "text": "",
+                        "time": ts,
+                        "duration": "",
+                        "tools": [],
+                        "status": "",
+                        "error": "",
+                    }
+                    messages.append(current_bot)
+                for idx, tc in enumerate(tool_calls):
+                    if not isinstance(tc, dict):
+                        continue
+                    tool_entry = {
+                        "step_index": step_idx * 100 + idx,
+                        "name": tc.get("name") or "tool",
+                        "state": "DONE",
+                        "parameters": unwrap_tool_args(tc.get("args")),
+                        "output": "",
+                        "duration_seconds": None,
+                    }
+                    current_bot["tools"].append(tool_entry)
+                    pending_tools.append(tool_entry)
+                if content:
+                    if current_bot["text"]:
+                        current_bot["text"] += "\n\n" + content
+                    else:
+                        current_bot["text"] = content
+                    if ts:
+                        current_bot["time"] = ts
+            elif step_type == "GENERIC":
+                content = obj.get("content")
+                if pending_tools and isinstance(content, str):
+                    tool_entry = pending_tools.pop(0)
+                    if len(content) > 6000:
+                        content = content[:6000] + "\n... [truncated]"
+                    tool_entry["output"] = content
+
+    return {
+        "id": conv_id,
+        "title": first_user_title or conv_id[:8],
+        "messages": messages,
+    }
 
 
 def send_cors_headers(handler: BaseHTTPRequestHandler) -> None:
@@ -53,7 +302,8 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:
-        path = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        path = parsed.path
 
         if path == "/health":
             self._send_json(
@@ -64,6 +314,26 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
                     "cwd": self.default_cwd,
                 },
             )
+            return
+
+        if path == "/conversations":
+            qs = parse_qs(parsed.query)
+            q = (qs.get("q") or [""])[0]
+            try:
+                limit = max(1, min(int((qs.get("limit") or ["50"])[0]), 200))
+            except ValueError:
+                limit = 50
+            items = list_conversations(query=q, limit=limit)
+            self._send_json(200, {"conversations": items})
+            return
+
+        if path.startswith("/conversations/"):
+            conv_id = path[len("/conversations/"):].strip("/")
+            conv = load_conversation(conv_id)
+            if conv is None:
+                self._send_json(404, {"error": "Conversation not found"})
+                return
+            self._send_json(200, conv)
             return
 
         if path in ("/", "/index.html"):
@@ -121,7 +391,7 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
                 "Any fenced ```html code block (with inline <style>/<script>) "
                 "renders live as an interactive widget in the chat. "
                 "For widgets, use soft grays (#f4f4f4, #eaeaea), muted gray labels, "
-                "and whitespace instead of heavy black borders, with no animations.]\n\n"
+                "and whitespace instead of heavy black borders.]\n\n"
                 + prompt
             )
         cmd.append(f"-p={effective_prompt}")
