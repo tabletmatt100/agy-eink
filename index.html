@@ -9,13 +9,13 @@
   <style>
     :root {
       --bg: #ffffff;
-      --fg: #111111;
-      --muted: #555555;
-      --subtle-text: #666666;
-      --surface: #f4f4f4;
-      --surface-strong: #eaeaea;
-      --divider: #e2e2e2;
-      --border-soft: #d0d0d0;
+      --fg: #000000;
+      --muted: #333333;
+      --subtle-text: #4a4a4a;
+      --surface: #ececec;
+      --surface-strong: #dcdcdc;
+      --divider: #c4c4c4;
+      --border-soft: #9e9e9e;
       --accent: #111111;
       --font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -105,11 +105,11 @@
       font-size: 14px;
       font-weight: 600;
       color: var(--fg);
-      background: var(--surface);
-      border: none;
-      padding: 6px 12px;
+      background: var(--bg);
+      border: 1px solid var(--border-soft);
+      padding: 5px 11px;
       cursor: pointer;
-      border-radius: 6px;
+      border-radius: 4px;
     }
 
     button:active {
@@ -119,6 +119,7 @@
     button.primary {
       background: var(--accent);
       color: var(--bg);
+      border-color: var(--accent);
     }
 
     button.primary:active {
@@ -255,8 +256,9 @@
 
     .msg.user {
       background: var(--surface);
+      border-left: 3px solid #555555;
       padding: 10px 12px;
-      border-radius: 10px;
+      border-radius: 4px;
     }
 
     .msg.assistant {
@@ -407,7 +409,8 @@
 
     details.tool-item {
       background: var(--surface);
-      border-radius: 8px;
+      border: 1px solid var(--divider);
+      border-radius: 4px;
       font-family: var(--font-mono);
       font-size: 12px;
       overflow: hidden;
@@ -560,27 +563,26 @@
       flex: 1 1 auto;
       min-height: 42px;
       max-height: 140px;
-      padding: 9px 12px;
+      padding: 8px 10px;
       font-family: inherit;
       font-size: var(--font-size);
       line-height: 1.4;
       color: var(--fg);
-      background: var(--surface);
-      border: 1px solid transparent;
-      border-radius: 8px;
+      background: var(--bg);
+      border: 1px solid var(--border-soft);
+      border-radius: 4px;
       resize: none;
     }
 
     #prompt:focus {
       outline: none;
-      background: var(--bg);
       border-color: var(--accent);
     }
 
     #send-btn {
       height: 42px;
       min-width: 68px;
-      border-radius: 8px;
+      border-radius: 4px;
     }
   </style>
 </head>
