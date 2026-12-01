@@ -111,9 +111,18 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
             "--mode",
             "auto",
         ]
+        effective_prompt = prompt
         if conv_id:
             cmd.extend(["--conversation", conv_id])
-        cmd.append(f"-p={prompt}")
+        else:
+            effective_prompt = (
+                "[UI note: You are replying inside agy-eink, an E-ink web UI. "
+                "Any fenced ```html code block (with inline <style>/<script>) "
+                "renders live as an interactive widget in the chat. Use high-contrast "
+                "black-on-white styling with no animations when rendering widgets.]\n\n"
+                + prompt
+            )
+        cmd.append(f"-p={effective_prompt}")
 
         self.send_response(200)
         send_cors_headers(self)

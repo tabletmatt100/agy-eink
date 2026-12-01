@@ -43,7 +43,7 @@
     .app {
       display: flex;
       flex-direction: column;
-      height: 100dvh;
+      min-height: 100dvh;
       max-width: 760px;
       margin: 0 auto;
       border-left: 1px solid var(--border);
@@ -212,10 +212,8 @@
 
     /* Messages area */
     #messages {
-      flex: 1 1 auto;
-      overflow-y: auto;
+      flex: 1 0 auto;
       padding: 12px 10px;
-      scroll-behavior: auto; /* No smooth scroll animation on E-ink */
     }
 
     .empty-state {
@@ -371,8 +369,57 @@
       font-weight: 700;
     }
 
+    /* Live HTML/CSS/JS widget container */
+    .widget-box {
+      margin: 10px 0;
+      border: 2px solid var(--border);
+      background: var(--bg);
+    }
+
+    .widget-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 4px 8px;
+      border-bottom: 1.5px solid var(--border);
+      background: var(--subtle-bg);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+
+    .widget-bar button {
+      padding: 2px 7px;
+      font-size: 11px;
+    }
+
+    .widget-frame {
+      display: block;
+      width: 100%;
+      height: 160px;
+      border: none;
+      background: var(--bg);
+    }
+
+    .widget-src {
+      display: none;
+      margin: 0;
+      border: none;
+    }
+
+    .widget-box.show-src .widget-frame {
+      display: none;
+    }
+
+    .widget-box.show-src .widget-src {
+      display: block;
+    }
+
     /* Composer */
     form#composer {
+      position: sticky;
+      bottom: 0;
       display: flex;
       gap: 6px;
       padding: 8px 10px;
@@ -518,12 +565,72 @@
         .replace(/"/g, "&quot;");
     }
 
-    function renderMarkdown(md) {
+    let widgetCounter = 0;
+
+    function buildWidgetSrcdoc(rawHtml, wid) {
+      const resizeScript = `<script>(function(){
+        var id=${JSON.stringify(wid)};
+        var timer=null;
+        function report(){
+          var h=Math.max(
+            document.documentElement?document.documentElement.scrollHeight:0,
+            document.body?document.body.scrollHeight:0
+          );
+          parent.postMessage({type:"agy-widget-resize",id:id,height:h},"*");
+        }
+        function sched(){
+          if(timer)return;
+          timer=setTimeout(function(){timer=null;report();},120);
+        }
+        window.addEventListener("load",report);
+        window.addEventListener("resize",sched);
+        if(typeof MutationObserver!=="undefined"){
+          new MutationObserver(sched).observe(document.documentElement,{subtree:true,childList:true,attributes:true,characterData:true});
+        }
+        setTimeout(report,50);
+        setTimeout(report,300);
+      })();<\/script>`;
+
+      const baseStyle = `<style>
+        *{box-sizing:border-box;}
+        html,body{margin:0;padding:8px;background:#fff;color:#000;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:15px;line-height:1.45;}
+        button,input,select,textarea{font:inherit;color:#000;background:#fff;border:1.5px solid #000;padding:4px 8px;border-radius:0;}
+        button:active{background:#000;color:#fff;}
+      </style>`;
+
+      if (/<html[\s>]/i.test(rawHtml) || /<!doctype/i.test(rawHtml)) {
+        if (/<\/body>/i.test(rawHtml)) {
+          return rawHtml.replace(/<\/body>/i, resizeScript + "</body>");
+        }
+        return rawHtml + resizeScript;
+      }
+      return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${baseStyle}</head><body>${rawHtml}${resizeScript}</body></html>`;
+    }
+
+    function renderMarkdown(md, allowWidgets = true) {
       if (!md) return "";
       const codeBlocks = [];
-      let text = md.replace(/```[^\n]*\n([\s\S]*?)```/g, (_, code) => {
+      let text = md.replace(/```([\w-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
         const idx = codeBlocks.length;
-        codeBlocks.push(`<pre><code>${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`);
+        const cleanCode = code.replace(/\n$/, "");
+        const tag = (lang || "").toLowerCase();
+        if (tag === "html" || tag === "render" || tag === "widget") {
+          if (allowWidgets) {
+            const wid = "w" + (++widgetCounter);
+            const srcdoc = escapeHtml(buildWidgetSrcdoc(cleanCode, wid));
+            codeBlocks.push(
+              `<div class="widget-box" data-wid="${wid}">` +
+                `<div class="widget-bar"><span>Interactive ${escapeHtml(tag.toUpperCase())}</span><button type="button" data-toggle-src>Code</button></div>` +
+                `<iframe class="widget-frame" data-wid="${wid}" sandbox="allow-scripts" srcdoc="${srcdoc}"></iframe>` +
+                `<pre class="widget-src"><code>${escapeHtml(cleanCode)}</code></pre>` +
+              `</div>`
+            );
+          } else {
+            codeBlocks.push(`<div class="msg-status">rendering interactive ${escapeHtml(tag)}...</div>`);
+          }
+        } else {
+          codeBlocks.push(`<pre><code>${escapeHtml(cleanCode)}</code></pre>`);
+        }
         return `\x00CODEBLOCK${idx}\x00`;
       });
 
@@ -716,7 +823,7 @@
       for (const msg of state.history) {
         els.messages.appendChild(createMessageEl(msg));
       }
-      els.messages.scrollTop = els.messages.scrollHeight;
+      window.scrollTo(0, document.body.scrollHeight);
     }
 
     async function checkHealth() {
@@ -776,18 +883,18 @@
       // Throttle E-ink DOM updates to ~250ms to prevent ghosting/flicker
       let dirty = false;
       let renderTimer = null;
-      const flushRender = () => {
-        if (!dirty) return;
+      const flushRender = (finalRender = false) => {
+        if (!dirty && !finalRender) return;
         dirty = false;
-        bodyEl.innerHTML = renderMarkdown(botMsg.text);
-        els.messages.scrollTop = els.messages.scrollHeight;
+        bodyEl.innerHTML = renderMarkdown(botMsg.text, finalRender);
+        window.scrollTo(0, document.body.scrollHeight);
       };
       const scheduleRender = () => {
         dirty = true;
         if (!renderTimer) {
           renderTimer = setTimeout(() => {
             renderTimer = null;
-            flushRender();
+            flushRender(false);
           }, 250);
         }
       };
@@ -856,7 +963,7 @@
                 dirty = true;
               }
               updateStatus("");
-              flushRender();
+              flushRender(true);
             } else if (evName === "error") {
               botMsg.error = payload.error || "Unknown error";
               updateStatus("");
@@ -884,7 +991,7 @@
           clearTimeout(renderTimer);
           renderTimer = null;
         }
-        flushRender();
+        flushRender(true);
         setStreaming(false);
         state.abortController = null;
         saveHistory();
@@ -954,6 +1061,24 @@
     });
 
     els.retryBtn.addEventListener("click", checkHealth);
+
+    els.messages.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-toggle-src]");
+      if (!btn) return;
+      const box = btn.closest(".widget-box");
+      if (!box) return;
+      const showingSrc = box.classList.toggle("show-src");
+      btn.textContent = showingSrc ? "Live" : "Code";
+    });
+
+    window.addEventListener("message", (e) => {
+      const data = e.data;
+      if (!data || data.type !== "agy-widget-resize" || !data.id) return;
+      const frame = document.querySelector(`iframe.widget-frame[data-wid="${CSS.escape(data.id)}"]`);
+      if (frame && typeof data.height === "number") {
+        frame.style.height = Math.max(60, Math.min(Math.ceil(data.height) + 4, 1400)) + "px";
+      }
+    });
 
     renderAll();
     checkHealth();
