@@ -634,6 +634,15 @@
         return `\x00CODEBLOCK${idx}\x00`;
       });
 
+      // Hide in-progress unclosed ```html / ```render / ```widget blocks while streaming
+      if (!allowWidgets) {
+        text = text.replace(/```(html|render|widget)\b[\s\S]*$/i, (_, tag) => {
+          const idx = codeBlocks.length;
+          codeBlocks.push(`<div class="msg-status">building interactive ${escapeHtml(tag.toLowerCase())}...</div>`);
+          return `\x00CODEBLOCK${idx}\x00`;
+        });
+      }
+
       const inline = (line) => {
         const tokens = [];
         const stash = (html) => {
