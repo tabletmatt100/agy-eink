@@ -1313,9 +1313,29 @@
         window.scrollTo(0, document.body.scrollHeight);
       };
 
-      const updateStatus = (label) => {
-        botMsg.status = label;
-        if (!label) {
+      const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+      let spinnerIdx = 0;
+      let spinnerTimer = null;
+      let statusLabel = "thinking";
+
+      const stopSpinner = () => {
+        if (spinnerTimer) {
+          clearInterval(spinnerTimer);
+          spinnerTimer = null;
+        }
+      };
+
+      const renderStatus = () => {
+        if (!statusEl || !statusLabel) return;
+        statusEl.textContent = `${SPINNER_FRAMES[spinnerIdx]} ${statusLabel}`;
+      };
+
+      const updateStatus = (label, animate = true) => {
+        const clean = (label || "").replace(/\.+$/, "").trim();
+        botMsg.status = clean;
+        statusLabel = clean;
+        if (!clean) {
+          stopSpinner();
           if (statusEl) { statusEl.remove(); statusEl = null; }
           return;
         }
@@ -1324,8 +1344,21 @@
           statusEl.className = "msg-status";
           botEl.appendChild(statusEl);
         }
-        statusEl.textContent = label;
+        if (animate) {
+          renderStatus();
+          if (!spinnerTimer) {
+            spinnerTimer = setInterval(() => {
+              spinnerIdx = (spinnerIdx + 1) % SPINNER_FRAMES.length;
+              renderStatus();
+            }, 220);
+          }
+        } else {
+          stopSpinner();
+          statusEl.textContent = clean;
+        }
       };
+
+      updateStatus("thinking", true);
 
       // Throttle E-ink DOM updates to ~250ms to prevent ghosting/flicker
       let dirty = false;
@@ -1439,7 +1472,7 @@
         }
       } catch (err) {
         if (err.name === "AbortError") {
-          updateStatus("stopped");
+          updateStatus("stopped", false);
         } else {
           botMsg.error = "Connection failed: " + err.message;
           updateStatus("");
@@ -1450,6 +1483,7 @@
           checkHealth();
         }
       } finally {
+        stopSpinner();
         if (renderTimer) {
           clearTimeout(renderTimer);
           renderTimer = null;
