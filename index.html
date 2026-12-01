@@ -537,9 +537,12 @@
     .msg.collapsed .msg-thinking,
     .msg.collapsed .msg-tools,
     .msg.collapsed .msg-body,
-    .msg.collapsed .msg-status,
     .msg.collapsed .msg-error {
       display: none;
+    }
+
+    .msg.collapsed .msg-status {
+      margin-top: 4px;
     }
 
     .msg.assistant.collapsed {
@@ -668,11 +671,22 @@
       margin-top: 8px;
       font-family: var(--font-mono);
       font-size: 12px;
-      color: var(--subtle-text);
+      color: var(--muted);
       padding: 4px 8px;
       background: var(--surface);
       border-radius: 6px;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .status-dots {
       display: inline-block;
+      color: #000000;
+      font-size: 16px;
+      font-weight: 700;
+      line-height: 1;
+      letter-spacing: 0.04em;
     }
 
     /* Collapsible thinking */
@@ -1911,7 +1925,86 @@
       });
     }
 
-    const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    const SPINNER_FRAMES = (() => {
+      const COLS = 8;
+      const ROWS = 4;
+      const BIT_MAP = [
+        [0x01, 0x08],
+        [0x02, 0x10],
+        [0x04, 0x20],
+        [0x40, 0x80]
+      ];
+      const renderGrid = (points) => {
+        const cells = [0, 0, 0, 0];
+        for (const [x, y] of points) {
+          if (x < 0 || x >= COLS || y < 0 || y >= ROWS) continue;
+          cells[x >> 1] |= BIT_MAP[y][x & 1];
+        }
+        return cells.map((b) => String.fromCharCode(0x2800 | b)).join("");
+      };
+
+      const frames = [];
+
+      // 1. Spiral inward across the 8x4 dot grid
+      const spiralPath = [];
+      let top = 0, bottom = ROWS - 1, left = 0, right = COLS - 1;
+      while (top <= bottom && left <= right) {
+        for (let x = left; x <= right; x++) spiralPath.push([x, top]);
+        top++;
+        for (let y = top; y <= bottom; y++) spiralPath.push([right, y]);
+        right--;
+        if (top <= bottom) {
+          for (let x = right; x >= left; x--) spiralPath.push([x, bottom]);
+          bottom--;
+        }
+        if (left <= right) {
+          for (let y = bottom; y >= top; y--) spiralPath.push([left, y]);
+          left++;
+        }
+      }
+      const spiralTail = 6;
+      for (let i = 0; i < spiralPath.length; i++) {
+        const pts = [];
+        for (let k = 0; k < spiralTail; k++) {
+          const idx = i - k;
+          if (idx >= 0) pts.push(spiralPath[idx]);
+        }
+        frames.push(renderGrid(pts));
+      }
+
+      // 2. Snake slithering back and forth across all 4 rows
+      const snakePath = [];
+      for (let y = 0; y < ROWS; y++) {
+        if (y % 2 === 0) {
+          for (let x = 0; x < COLS; x++) snakePath.push([x, y]);
+        } else {
+          for (let x = COLS - 1; x >= 0; x--) snakePath.push([x, y]);
+        }
+      }
+      const snakeLen = 6;
+      for (let i = 0; i < snakePath.length; i++) {
+        const pts = [];
+        for (let k = 0; k < snakeLen; k++) {
+          const idx = i - k;
+          if (idx >= 0) pts.push(snakePath[idx]);
+        }
+        frames.push(renderGrid(pts));
+      }
+
+      // 3. Double-helix wave flowing across all 8 columns
+      for (let t = 0; t < 24; t++) {
+        const phase = t * 0.45;
+        const pts = [];
+        for (let x = 0; x < COLS; x++) {
+          const y1 = Math.round(1.5 + 1.5 * Math.sin(x * 0.7 - phase));
+          const y2 = (ROWS - 1) - y1;
+          pts.push([x, y1], [x, y2]);
+        }
+        frames.push(renderGrid(pts));
+      }
+
+      return frames;
+    })();
     let pendingSessionSeq = 0;
 
     function isConvStreaming(convId) {
@@ -2050,9 +2143,23 @@
           dom.statusEl.className = "msg-status";
           dom.botEl.appendChild(dom.statusEl);
         }
-        dom.statusEl.textContent = session.statusAnimate
-          ? `${SPINNER_FRAMES[session.spinnerIdx]} ${session.statusLabel}`
-          : session.statusLabel;
+        if (session.statusAnimate) {
+          let dotsEl = dom.statusEl.querySelector(".status-dots");
+          let labelEl = dom.statusEl.querySelector(".status-label");
+          if (!dotsEl || !labelEl) {
+            dom.statusEl.textContent = "";
+            dotsEl = document.createElement("span");
+            dotsEl.className = "status-dots";
+            labelEl = document.createElement("span");
+            labelEl.className = "status-label";
+            dom.statusEl.appendChild(dotsEl);
+            dom.statusEl.appendChild(labelEl);
+          }
+          dotsEl.textContent = SPINNER_FRAMES[session.spinnerIdx];
+          labelEl.textContent = session.statusLabel;
+        } else {
+          dom.statusEl.textContent = session.statusLabel;
+        }
       };
 
       const startSpinnerIfNeeded = () => {
@@ -2066,7 +2173,7 @@
             }
             session.spinnerIdx = (session.spinnerIdx + 1) % SPINNER_FRAMES.length;
             renderStatus();
-          }, 220);
+          }, 150);
         }
       };
 
