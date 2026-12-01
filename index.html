@@ -546,21 +546,16 @@
       display: block;
     }
 
-    /* Bottom dock (paginator + composer) */
-    .bottom-dock {
-      position: sticky;
-      bottom: 0;
-      background: var(--bg);
-      border-top: 1px solid var(--divider);
-      flex-shrink: 0;
-    }
-
+    /* Paginator & view mode bar (above messages) */
     .nav-bar {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: 6px 14px 2px 14px;
+      padding: 8px 14px;
+      border-bottom: 1px solid var(--divider);
+      background: var(--bg);
+      flex-shrink: 0;
     }
 
     .paginator {
@@ -604,10 +599,14 @@
 
     /* Composer */
     form#composer {
+      position: sticky;
+      bottom: 0;
       display: flex;
       gap: 8px;
-      padding: 6px 14px 10px 14px;
+      padding: 10px 14px;
+      border-top: 1px solid var(--divider);
       background: var(--bg);
+      flex-shrink: 0;
       align-items: flex-end;
     }
 
@@ -689,28 +688,27 @@
       <button id="retry-btn" type="button">Retry</button>
     </div>
 
+    <div class="nav-bar">
+      <div id="paginator" class="paginator">
+        <button id="prev-page" class="icon-btn" type="button" aria-label="Previous page" title="Previous page">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+        </button>
+        <span id="page-label" class="page-label">0 / 0</span>
+        <button id="next-page" class="icon-btn" type="button" aria-label="Next page" title="Next page">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+        </button>
+      </div>
+      <button id="mode-toggle" class="icon-btn" type="button" aria-label="Switch to scroll view" title="Switch to scroll view"></button>
+    </div>
+
     <main id="messages" aria-live="polite"></main>
 
-    <div class="bottom-dock">
-      <div class="nav-bar">
-        <div id="paginator" class="paginator">
-          <button id="prev-page" class="icon-btn" type="button" aria-label="Previous page" title="Previous page">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
-          </button>
-          <span id="page-label" class="page-label">0 / 0</span>
-          <button id="next-page" class="icon-btn" type="button" aria-label="Next page" title="Next page">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
-          </button>
-        </div>
-        <button id="mode-toggle" class="icon-btn" type="button" aria-label="Switch to scroll view" title="Switch to scroll view"></button>
-      </div>
-      <form id="composer">
-        <textarea id="prompt" rows="1" placeholder="Message agy..."></textarea>
-        <button id="send-btn" class="primary" type="submit" aria-label="Send" title="Send">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
-        </button>
-      </form>
-    </div>
+    <form id="composer">
+      <textarea id="prompt" rows="1" placeholder="Message agy..."></textarea>
+      <button id="send-btn" class="primary" type="submit" aria-label="Send" title="Send">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
+      </button>
+    </form>
   </div>
 
   <script>
