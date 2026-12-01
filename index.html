@@ -314,6 +314,45 @@
       text-decoration: underline;
     }
 
+    .msg-body .file-ref {
+      font-family: var(--font-mono);
+      font-size: 0.9em;
+      text-decoration: underline;
+      text-decoration-style: dotted;
+      text-underline-offset: 2px;
+    }
+
+    .msg-body blockquote {
+      margin: 8px 0;
+      padding: 4px 10px;
+      border-left: 3px solid var(--border);
+      background: var(--subtle-bg);
+    }
+
+    .msg-body hr {
+      border: none;
+      border-top: 1.5px solid var(--border);
+      margin: 10px 0;
+    }
+
+    .msg-body table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 8px 0;
+      font-size: 0.9em;
+    }
+
+    .msg-body th, .msg-body td {
+      border: 1px solid var(--border);
+      padding: 4px 6px;
+      text-align: left;
+    }
+
+    .msg-body th {
+      background: var(--subtle-bg);
+      font-weight: 700;
+    }
+
     .msg-status {
       margin-top: 6px;
       font-family: var(--font-mono);
@@ -330,22 +369,6 @@
       font-family: var(--font-mono);
       font-size: 12px;
       font-weight: 700;
-    }
-
-    /* E-ink page jump bar */
-    .pager {
-      display: flex;
-      justify-content: flex-end;
-      gap: 6px;
-      padding: 4px 10px;
-      border-top: 1px solid var(--border);
-      background: var(--bg);
-      flex-shrink: 0;
-    }
-
-    .pager button {
-      padding: 3px 8px;
-      font-size: 12px;
     }
 
     /* Composer */
@@ -427,11 +450,6 @@
 
     <main id="messages" aria-live="polite"></main>
 
-    <div class="pager">
-      <button id="pg-up" type="button">PgUp</button>
-      <button id="pg-dn" type="button">PgDn</button>
-    </div>
-
     <form id="composer">
       <textarea id="prompt" rows="1" placeholder="Message agy..."></textarea>
       <button id="send-btn" class="primary" type="submit">Send</button>
@@ -461,8 +479,6 @@
       offlineBanner: document.getElementById("offline-banner"),
       retryBtn: document.getElementById("retry-btn"),
       messages: document.getElementById("messages"),
-      pgUp: document.getElementById("pg-up"),
-      pgDn: document.getElementById("pg-dn"),
       composer: document.getElementById("composer"),
       prompt: document.getElementById("prompt"),
       sendBtn: document.getElementById("send-btn")
@@ -505,11 +521,52 @@
     function renderMarkdown(md) {
       if (!md) return "";
       const codeBlocks = [];
-      let text = md.replace(/```([\w-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+      let text = md.replace(/```[^\n]*\n([\s\S]*?)```/g, (_, code) => {
         const idx = codeBlocks.length;
         codeBlocks.push(`<pre><code>${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`);
         return `\x00CODEBLOCK${idx}\x00`;
       });
+
+      const inline = (line) => {
+        const tokens = [];
+        const stash = (html) => {
+          const i = tokens.length;
+          tokens.push(html);
+          return `\x00TOK${i}\x00`;
+        };
+
+        // 1. Inline code first so markdown inside backticks is untouched
+        let s = line.replace(/`([^`]+)`/g, (_, code) => stash(`<code>${escapeHtml(code)}</code>`));
+
+        // 2. Markdown links: file:// (agy style) -> clean file chip; http(s):// -> clickable link
+        s = s.replace(/\[([^\]]+)\]\((file:\/\/[^\s)]+)\)/g, (_, label, url) => {
+          const path = url.replace(/^file:\/\//, "");
+          return stash(`<span class="file-ref" title="${escapeHtml(path)}">${escapeHtml(label)}</span>`);
+        });
+        s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => {
+          return stash(`<a href="${escapeHtml(url)}" target="_blank" rel="noopener">${escapeHtml(label)}</a>`);
+        });
+        s = s.replace(/\[([^\]]+)\]\((conversation:\/\/[^\s)]+)\)/g, (_, label) => {
+          return stash(`<span class="file-ref">${escapeHtml(label)}</span>`);
+        });
+
+        // 3. Escape remaining HTML
+        s = escapeHtml(s);
+
+        // 4. Bare URLs
+        s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (_, pre, url) => {
+          return `${pre}<a href="${url}" target="_blank" rel="noopener">${url}</a>`;
+        });
+
+        // 5. Formatting
+        s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+        s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+        s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+
+        // 6. Restore stashed tokens
+        s = s.replace(/\x00TOK(\d+)\x00/g, (_, i) => tokens[Number(i)]);
+        return s;
+      };
 
       const lines = text.split("\n");
       let html = "";
@@ -521,21 +578,46 @@
         if (inOl) { html += "</ol>"; inOl = false; }
       };
 
-      const inline = (line) => {
-        let s = escapeHtml(line);
-        s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
-        s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-        s = s.replace(/\*([^*]+)\*/g, "<em>$1</em>");
-        s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
-        return s;
-      };
+      const isTableRow = (l) => /^\s*\|.+\|\s*$/.test(l);
+      const isTableSep = (l) => /^\s*\|[\s:|-]+\|\s*$/.test(l);
+      const splitRow = (l) => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim());
 
-      for (const rawLine of lines) {
-        const line = rawLine;
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
         const cbMatch = line.match(/^\x00CODEBLOCK(\d+)\x00$/);
         if (cbMatch) {
           closeLists();
           html += codeBlocks[Number(cbMatch[1])];
+          continue;
+        }
+        if (isTableRow(line) && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+          closeLists();
+          const headers = splitRow(line);
+          i += 2;
+          html += "<table><thead><tr>" + headers.map(h => `<th>${inline(h)}</th>`).join("") + "</tr></thead><tbody>";
+          while (i < lines.length && isTableRow(lines[i])) {
+            const cells = splitRow(lines[i]);
+            html += "<tr>" + cells.map(c => `<td>${inline(c)}</td>`).join("") + "</tr>";
+            i++;
+          }
+          html += "</tbody></table>";
+          i--;
+          continue;
+        }
+        if (/^\s*([-*_])\1\1+\s*$/.test(line)) {
+          closeLists();
+          html += "<hr />";
+          continue;
+        }
+        if (/^>\s?/.test(line)) {
+          closeLists();
+          const qLines = [];
+          while (i < lines.length && /^>\s?/.test(lines[i])) {
+            qLines.push(inline(lines[i].replace(/^>\s?/, "")));
+            i++;
+          }
+          i--;
+          html += `<blockquote>${qLines.join("<br />")}</blockquote>`;
           continue;
         }
         if (/^###\s+/.test(line)) {
@@ -574,7 +656,6 @@
       }
       closeLists();
 
-      // Restore any inline codeblock placeholders
       html = html.replace(/\x00CODEBLOCK(\d+)\x00/g, (_, idx) => codeBlocks[Number(idx)]);
       return html;
     }
@@ -873,14 +954,6 @@
     });
 
     els.retryBtn.addEventListener("click", checkHealth);
-
-    els.pgUp.addEventListener("click", () => {
-      els.messages.scrollTop -= Math.max(els.messages.clientHeight * 0.8, 120);
-    });
-
-    els.pgDn.addEventListener("click", () => {
-      els.messages.scrollTop += Math.max(els.messages.clientHeight * 0.8, 120);
-    });
 
     renderAll();
     checkHealth();
