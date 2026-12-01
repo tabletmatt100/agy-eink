@@ -183,6 +183,67 @@ def unwrap_tool_args(args: dict | None) -> dict:
     return out
 
 
+def merge_unresponded_turns(messages: list[dict]) -> list[dict]:
+    """Merge consecutive user/tool turns until the LLM actually responds with text."""
+    merged: list[dict] = []
+    pending_user: dict | None = None
+    pending_bot: dict | None = None
+
+    def flush() -> None:
+        nonlocal pending_user, pending_bot
+        if pending_user is not None:
+            merged.append(pending_user)
+        if pending_bot is not None:
+            for idx, t in enumerate(pending_bot["tools"]):
+                t["step_index"] = idx
+            merged.append(pending_bot)
+        pending_user = None
+        pending_bot = None
+
+    def join_user_text(a: str, b: str) -> str:
+        a = (a or "").strip()
+        b = (b or "").strip()
+        if not a:
+            return b
+        if not b:
+            return a
+        last_chunk = a.split("\n\n")[-1].strip()
+        if last_chunk == b:
+            return a
+        return f"{a}\n\n{b}"
+
+    for msg in messages:
+        role = msg.get("role")
+        if role == "user":
+            if pending_bot is not None and (pending_bot.get("text") or "").strip():
+                flush()
+                pending_user = dict(msg)
+            else:
+                if pending_user is None:
+                    pending_user = dict(msg)
+                else:
+                    pending_user["text"] = join_user_text(pending_user.get("text", ""), msg.get("text", ""))
+        elif role == "assistant":
+            tools = [dict(t) for t in (msg.get("tools") or [])]
+            if pending_bot is None:
+                pending_bot = {**msg, "tools": tools}
+            else:
+                pending_bot["tools"].extend(tools)
+                new_text = (msg.get("text") or "").strip()
+                if new_text:
+                    cur_text = (pending_bot.get("text") or "").strip()
+                    pending_bot["text"] = f"{cur_text}\n\n{new_text}" if cur_text else new_text
+                if msg.get("time"):
+                    pending_bot["time"] = msg["time"]
+                if msg.get("duration"):
+                    pending_bot["duration"] = msg["duration"]
+                pending_bot["status"] = msg.get("status", "")
+                pending_bot["error"] = msg.get("error", "")
+
+    flush()
+    return merged
+
+
 def load_conversation(conv_id: str) -> dict | None:
     if not CONV_ID_RE.match(conv_id):
         return None
@@ -191,6 +252,7 @@ def load_conversation(conv_id: str) -> dict | None:
         return None
 
     messages: list[dict] = []
+    current_user: dict | None = None
     current_bot: dict | None = None
     pending_tools: list[dict] = []
     first_user_title = ""
@@ -216,9 +278,15 @@ def load_conversation(conv_id: str) -> dict | None:
                 if not first_user_title:
                     first_line = text.splitlines()[0].strip()
                     first_user_title = first_line[:80]
-                messages.append({"role": "user", "text": text, "time": ts})
-                current_bot = None
-                pending_tools = []
+                if current_user is not None and (current_bot is None or not current_bot["text"].strip()):
+                    # Previous turn had no LLM text response: merge into the same user message & keep tools
+                    current_user["text"] = (current_user["text"] + "\n\n" + text).strip()
+                    pending_tools = []
+                else:
+                    current_user = {"role": "user", "text": text, "time": ts}
+                    messages.append(current_user)
+                    current_bot = None
+                    pending_tools = []
             elif step_type == "PLANNER_RESPONSE":
                 content = (obj.get("content") or "").strip()
                 tool_calls = obj.get("tool_calls") or []
@@ -266,7 +334,7 @@ def load_conversation(conv_id: str) -> dict | None:
     return {
         "id": conv_id,
         "title": first_user_title or conv_id[:8],
-        "messages": messages,
+        "messages": merge_unresponded_turns(messages),
     }
 
 

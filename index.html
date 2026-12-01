@@ -369,6 +369,60 @@
       border-bottom: none;
     }
 
+    .msg.collapsible .msg-head {
+      cursor: pointer;
+      user-select: none;
+      align-items: center;
+      padding: 2px 0;
+    }
+
+    .msg-head-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .msg-chevron {
+      width: 12px;
+      height: 12px;
+      flex-shrink: 0;
+      color: var(--subtle-text);
+      transition: transform 0.12s ease;
+    }
+
+    .msg.collapsed .msg-chevron {
+      transform: rotate(-90deg);
+    }
+
+    .msg-preview {
+      display: none;
+      font-size: 13px;
+      color: var(--subtle-text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      line-height: 1.35;
+    }
+
+    .msg.collapsed .msg-head {
+      margin-bottom: 3px;
+    }
+
+    .msg.collapsed .msg-preview {
+      display: block;
+    }
+
+    .msg.collapsed .msg-tools,
+    .msg.collapsed .msg-body,
+    .msg.collapsed .msg-status,
+    .msg.collapsed .msg-error {
+      display: none;
+    }
+
+    .msg.assistant.collapsed {
+      padding-bottom: 10px;
+    }
+
     .msg-body {
       word-wrap: break-word;
       overflow-wrap: anywhere;
@@ -501,6 +555,66 @@
     /* Expandable tool calls */
     .msg-tools {
       margin: 4px 0 10px 0;
+    }
+
+    .msg-tools:empty {
+      display: none;
+    }
+
+    details.tools-group {
+      background: var(--surface);
+      border: 1px solid var(--divider);
+      border-radius: 4px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      overflow: hidden;
+    }
+
+    details.tools-group > summary {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px;
+      padding: 6px 10px;
+      cursor: pointer;
+      list-style: none;
+      color: var(--muted);
+    }
+
+    details.tools-group > summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .tools-group-main {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .tools-caret::before {
+      content: "▸ ";
+      color: var(--subtle-text);
+    }
+
+    details.tools-group[open] > summary .tools-caret::before {
+      content: "▾ ";
+    }
+
+    .tools-count {
+      font-weight: 700;
+      color: var(--fg);
+    }
+
+    .tools-names {
+      color: var(--subtle-text);
+      margin-left: 6px;
+    }
+
+    .tools-group-list {
+      padding: 6px;
+      border-top: 1px solid var(--divider);
+      background: var(--bg);
       display: flex;
       flex-direction: column;
       gap: 6px;
@@ -859,13 +973,71 @@
       viewMode: localStorage.getItem(LS_KEYS.viewMode) === "scroll" ? "scroll" : "paged",
       pageIndex: 0,
       history: [],
+      collapsedMsgs: new WeakSet(),
       streaming: false,
       abortController: null
     };
 
+    function joinUserText(a, b) {
+      const ca = (a || "").trim();
+      const cb = (b || "").trim();
+      if (!ca) return cb;
+      if (!cb) return ca;
+      const lastChunk = ca.split("\n\n").pop().trim();
+      if (lastChunk === cb) return ca;
+      return ca + "\n\n" + cb;
+    }
+
+    function mergeUnrespondedTurns(messages) {
+      const merged = [];
+      let pendingUser = null;
+      let pendingBot = null;
+
+      const flush = () => {
+        if (pendingUser) merged.push(pendingUser);
+        if (pendingBot) {
+          pendingBot.tools = (pendingBot.tools || []).map((t, idx) => ({ ...t, step_index: idx }));
+          merged.push(pendingBot);
+        }
+        pendingUser = null;
+        pendingBot = null;
+      };
+
+      for (const msg of messages || []) {
+        if (msg.role === "user") {
+          if (pendingBot && (pendingBot.text || "").trim()) {
+            flush();
+            pendingUser = { ...msg };
+          } else if (!pendingUser) {
+            pendingUser = { ...msg };
+          } else {
+            pendingUser.text = joinUserText(pendingUser.text, msg.text);
+          }
+        } else if (msg.role === "assistant") {
+          const tools = Array.isArray(msg.tools) ? msg.tools.map((t) => ({ ...t })) : [];
+          if (!pendingBot) {
+            pendingBot = { ...msg, tools };
+          } else {
+            pendingBot.tools = pendingBot.tools.concat(tools);
+            const newText = (msg.text || "").trim();
+            if (newText) {
+              const curText = (pendingBot.text || "").trim();
+              pendingBot.text = curText ? (curText + "\n\n" + newText) : newText;
+            }
+            if (msg.time) pendingBot.time = msg.time;
+            if (msg.duration) pendingBot.duration = msg.duration;
+            pendingBot.status = msg.status || "";
+            pendingBot.error = (pendingBot.text || "").trim() ? "" : (msg.error || "");
+          }
+        }
+      }
+      flush();
+      return merged;
+    }
+
     try {
       const saved = JSON.parse(localStorage.getItem(LS_KEYS.history) || "[]");
-      if (Array.isArray(saved)) state.history = saved;
+      if (Array.isArray(saved)) state.history = mergeUnrespondedTurns(saved);
     } catch (_) {}
 
     function getPages() {
@@ -1246,9 +1418,75 @@
       return er;
     }
 
+    function updateToolsGroupSummary(groupEl, tools) {
+      const sum = groupEl.querySelector(":scope > summary");
+      if (!sum) return;
+      const count = tools.length;
+      const active = tools.some((t) => t.state === "ACTIVE");
+      const hasErr = tools.some((t) => t.state === "ERROR");
+      const countLabel = `${count} tool${count === 1 ? "" : "s"}`;
+      const names = [];
+      for (const t of tools) {
+        const n = t.name || "tool";
+        if (!names.includes(n)) names.push(n);
+      }
+      const namesPreview = names.slice(0, 3).join(", ") + (names.length > 3 ? "…" : "");
+      let totalDur = 0;
+      let hasDur = false;
+      for (const t of tools) {
+        if (typeof t.duration_seconds === "number") {
+          totalDur += t.duration_seconds;
+          hasDur = true;
+        }
+      }
+      const rightLabel = active ? "[...]" : (hasErr ? "[err]" : (hasDur ? totalDur.toFixed(1) + "s" : ""));
+      sum.innerHTML =
+        `<span class="tools-group-main"><span class="tools-caret"></span><span class="tools-count">${escapeHtml(countLabel)}</span>` +
+        (namesPreview ? `<span class="tools-names">${escapeHtml(namesPreview)}</span>` : "") +
+        `</span><span class="tool-dur">${escapeHtml(rightLabel)}</span>`;
+    }
+
+    function createToolsGroupEl(tools, isOpen = false) {
+      const group = document.createElement("details");
+      group.className = "tools-group";
+      if (isOpen) group.open = true;
+
+      const sum = document.createElement("summary");
+      group.appendChild(sum);
+      updateToolsGroupSummary(group, tools);
+
+      const list = document.createElement("div");
+      list.className = "tools-group-list";
+      for (const t of tools) {
+        list.appendChild(createToolEl(t));
+      }
+      group.appendChild(list);
+      return group;
+    }
+
+    const ICON_CHEVRON = '<svg class="msg-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
+
+    function messagePreview(msg) {
+      const raw = (msg && msg.text ? msg.text : "")
+        .replace(/```[\s\S]*?```/g, "[code]")
+        .replace(/[#>*_`~]/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (raw) return raw;
+      if (msg && msg.error) return msg.error;
+      if (msg && msg.status) return msg.status;
+      if (msg && Array.isArray(msg.tools) && msg.tools.length) {
+        return `${msg.tools.length} tool call${msg.tools.length === 1 ? "" : "s"}`;
+      }
+      return "(empty)";
+    }
+
     function createMessageEl(msg, msgIndex) {
+      const isPaged = state.viewMode === "paged";
+      const isCollapsed = isPaged && state.collapsedMsgs.has(msg);
+
       const div = document.createElement("article");
-      div.className = "msg " + msg.role;
+      div.className = "msg " + msg.role + (isPaged ? " collapsible" : "") + (isCollapsed ? " collapsed" : "");
       if (typeof msgIndex === "number" && msgIndex >= 0) {
         div.dataset.msgIndex = String(msgIndex);
       }
@@ -1256,16 +1494,31 @@
       const head = document.createElement("div");
       head.className = "msg-head";
       const meta = msg.duration ? `${msg.time || ""} · ${msg.duration}` : (msg.time || "");
-      head.innerHTML = `<span>${msg.role === "user" ? "YOU" : "AGY"}</span><span class="msg-meta">${escapeHtml(meta)}</span>`;
+      const roleLabel = msg.role === "user" ? "YOU" : "AGY";
+      if (isPaged) {
+        head.setAttribute("data-toggle-collapse", "");
+        head.setAttribute("role", "button");
+        head.setAttribute("tabindex", "0");
+        head.setAttribute("aria-expanded", String(!isCollapsed));
+        head.innerHTML = `<span class="msg-head-left">${ICON_CHEVRON}<span>${roleLabel}</span></span><span class="msg-meta">${escapeHtml(meta)}</span>`;
+      } else {
+        head.innerHTML = `<span>${roleLabel}</span><span class="msg-meta">${escapeHtml(meta)}</span>`;
+      }
       div.appendChild(head);
+
+      if (isPaged) {
+        const preview = document.createElement("div");
+        preview.className = "msg-preview";
+        if (isCollapsed) preview.textContent = messagePreview(msg);
+        div.appendChild(preview);
+      }
 
       if (msg.role === "assistant") {
         const toolsBox = document.createElement("div");
         toolsBox.className = "msg-tools";
         if (Array.isArray(msg.tools) && msg.tools.length) {
-          for (const t of msg.tools) {
-            toolsBox.appendChild(createToolEl(t));
-          }
+          const hasResponse = Boolean((msg.text || "").trim());
+          toolsBox.appendChild(createToolsGroupEl(msg.tools, !hasResponse && state.streaming));
         }
         div.appendChild(toolsBox);
       }
@@ -1401,6 +1654,7 @@
       if (isRetry) {
         botIdx = retryBotIndex;
         botMsg = state.history[botIdx];
+        state.collapsedMsgs.delete(botMsg);
         botMsg.text = "";
         botMsg.time = nowTime();
         botMsg.duration = "";
@@ -1411,10 +1665,29 @@
         const foundPage = pages.findIndex((p) => p.includes(botMsg));
         if (foundPage >= 0) state.pageIndex = foundPage;
       } else {
-        const userMsg = { role: "user", text, time: nowTime() };
-        botMsg = { role: "assistant", text: "", time: nowTime(), duration: "", tools: [], status: "thinking...", error: "" };
-        state.history.push(userMsg, botMsg);
-        botIdx = state.history.length - 1;
+        const last = state.history[state.history.length - 1];
+        const prev = state.history[state.history.length - 2];
+        if (last && last.role === "assistant" && !(last.text || "").trim() && prev && prev.role === "user") {
+          // Previous turn had no LLM text response: merge user message and carry over tool calls
+          prev.text = joinUserText(prev.text, text);
+          botMsg = last;
+          botMsg.time = nowTime();
+          botMsg.duration = "";
+          botMsg.status = "thinking...";
+          botMsg.error = "";
+          if (!Array.isArray(botMsg.tools)) botMsg.tools = [];
+          botIdx = state.history.length - 1;
+        } else if (last && last.role === "user") {
+          last.text = joinUserText(last.text, text);
+          botMsg = { role: "assistant", text: "", time: nowTime(), duration: "", tools: [], status: "thinking...", error: "" };
+          state.history.push(botMsg);
+          botIdx = state.history.length - 1;
+        } else {
+          const userMsg = { role: "user", text, time: nowTime() };
+          botMsg = { role: "assistant", text: "", time: nowTime(), duration: "", tools: [], status: "thinking...", error: "" };
+          state.history.push(userMsg, botMsg);
+          botIdx = state.history.length - 1;
+        }
         state.pageIndex = Math.max(0, getPages().length - 1);
       }
 
@@ -1436,9 +1709,21 @@
       };
 
       let fallbackToolIdx = 10000;
+      const toolIndexOffset = (botMsg.tools || []).length ? ((botMsg.tools.reduce((m, t) => Math.max(m, Number(t.step_index) || 0), 0)) + 1000) : 0;
+      let toolsAutoCollapsed = false;
+
+      const collapseToolsGroup = () => {
+        if (toolsAutoCollapsed) return;
+        const groupEl = toolsBox.querySelector("details.tools-group");
+        if (groupEl) {
+          groupEl.open = false;
+          toolsAutoCollapsed = true;
+        }
+      };
+
       const upsertTool = (payload) => {
         const ti = payload.tool_info || {};
-        const stepIdx = payload.step_index != null ? payload.step_index : (++fallbackToolIdx);
+        const stepIdx = payload.step_index != null ? (toolIndexOffset + Number(payload.step_index)) : (++fallbackToolIdx);
         let existing = botMsg.tools.find((t) => t.step_index === stepIdx);
         let output = typeof ti.output === "string" ? ti.output : "";
         if (!output && typeof ti.error === "string") output = "Error: " + ti.error;
@@ -1459,15 +1744,22 @@
           botMsg.tools.push(entry);
         }
 
-        const prevEl = toolsBox.querySelector(`details.tool-item[data-step-index="${stepIdx}"]`);
+        let groupEl = toolsBox.querySelector("details.tools-group");
+        if (!groupEl) {
+          groupEl = createToolsGroupEl([], !toolsAutoCollapsed && !(botMsg.text || "").trim());
+          toolsBox.appendChild(groupEl);
+        }
+        const listEl = groupEl.querySelector(".tools-group-list");
+        const prevEl = listEl.querySelector(`details.tool-item[data-step-index="${stepIdx}"]`);
         const wasOpen = prevEl ? prevEl.open : false;
         const nextEl = createToolEl(entry);
         if (wasOpen) nextEl.open = true;
         if (prevEl) {
           prevEl.replaceWith(nextEl);
         } else {
-          toolsBox.appendChild(nextEl);
+          listEl.appendChild(nextEl);
         }
+        updateToolsGroupSummary(groupEl, botMsg.tools);
         window.scrollTo(0, document.body.scrollHeight);
       };
 
@@ -1596,6 +1888,7 @@
                 }
               } else if (payload.text_delta) {
                 botMsg.text += payload.text_delta;
+                if (botMsg.text.trim()) collapseToolsGroup();
                 updateStatus("");
                 scheduleRender();
               } else if (payload.step_type === "agent_response" && payload.state === "ACTIVE") {
@@ -1616,6 +1909,7 @@
                 botMsg.text = payload.response;
                 dirty = true;
               }
+              if ((botMsg.text || "").trim()) collapseToolsGroup();
               updateStatus("");
               flushRender(true);
             } else if (evName === "error") {
@@ -1769,7 +2063,7 @@
         const data = await res.json();
         if (state.streaming && state.abortController) state.abortController.abort();
         state.convId = data.id || convId;
-        state.history = Array.isArray(data.messages) ? data.messages : [];
+        state.history = mergeUnrespondedTurns(Array.isArray(data.messages) ? data.messages : []);
         state.pageIndex = Math.max(0, getPages().length - 1);
         saveHistory();
         els.searchPanel.classList.remove("open");
@@ -1818,7 +2112,40 @@
 
     els.retryBtn.addEventListener("click", checkHealth);
 
+    function toggleMessageCollapse(headEl) {
+      if (state.viewMode !== "paged") return;
+      const msgEl = headEl.closest("article.msg");
+      if (!msgEl) return;
+      const idx = Number(msgEl.dataset.msgIndex);
+      const msg = Number.isInteger(idx) ? state.history[idx] : null;
+      const collapsed = msgEl.classList.toggle("collapsed");
+      headEl.setAttribute("aria-expanded", String(!collapsed));
+      if (msg) {
+        if (collapsed) {
+          state.collapsedMsgs.add(msg);
+          const preview = msgEl.querySelector(".msg-preview");
+          if (preview) preview.textContent = messagePreview(msg);
+        } else {
+          state.collapsedMsgs.delete(msg);
+        }
+      }
+    }
+
+    els.messages.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      const headEl = e.target.closest("[data-toggle-collapse]");
+      if (!headEl) return;
+      e.preventDefault();
+      toggleMessageCollapse(headEl);
+    });
+
     els.messages.addEventListener("click", (e) => {
+      const collapseHead = e.target.closest("[data-toggle-collapse]");
+      if (collapseHead) {
+        toggleMessageCollapse(collapseHead);
+        return;
+      }
+
       const retryBtn = e.target.closest("[data-retry-msg]");
       if (retryBtn) {
         if (state.streaming) return;
