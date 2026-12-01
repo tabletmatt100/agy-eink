@@ -168,6 +168,32 @@ def list_conversations(query: str = "", limit: int = 50) -> list[dict]:
     return items[:limit]
 
 
+def read_transcript_thoughts(conv_id: str) -> list[tuple[int, str]]:
+    if not CONV_ID_RE.match(conv_id):
+        return []
+    p = get_transcript_path(conv_id, prefer_full=True)
+    if not p:
+        return []
+    out: list[tuple[int, str]] = []
+    try:
+        with p.open("r", encoding="utf-8", errors="replace") as f:
+            for raw_line in f:
+                if '"PLANNER_RESPONSE"' not in raw_line or '"thinking"' not in raw_line:
+                    continue
+                try:
+                    obj = json.loads(raw_line)
+                except json.JSONDecodeError:
+                    continue
+                if obj.get("type") != "PLANNER_RESPONSE":
+                    continue
+                thinking = (obj.get("thinking") or "").strip()
+                if thinking:
+                    out.append((int(obj.get("step_index") or 0), thinking))
+    except Exception:
+        pass
+    return out
+
+
 def unwrap_tool_args(args: dict | None) -> dict:
     if not isinstance(args, dict):
         return {}
@@ -229,6 +255,10 @@ def merge_unresponded_turns(messages: list[dict]) -> list[dict]:
                 pending_bot = {**msg, "tools": tools}
             else:
                 pending_bot["tools"].extend(tools)
+                new_thinking = (msg.get("thinking") or "").strip()
+                if new_thinking:
+                    cur_thinking = (pending_bot.get("thinking") or "").strip()
+                    pending_bot["thinking"] = f"{cur_thinking}\n\n{new_thinking}" if cur_thinking else new_thinking
                 new_text = (msg.get("text") or "").strip()
                 if new_text:
                     cur_text = (pending_bot.get("text") or "").strip()
@@ -289,13 +319,15 @@ def load_conversation(conv_id: str) -> dict | None:
                     pending_tools = []
             elif step_type == "PLANNER_RESPONSE":
                 content = (obj.get("content") or "").strip()
+                thinking = (obj.get("thinking") or "").strip()
                 tool_calls = obj.get("tool_calls") or []
-                if not content and not tool_calls:
+                if not content and not tool_calls and not thinking:
                     continue
                 if current_bot is None:
                     current_bot = {
                         "role": "assistant",
                         "text": "",
+                        "thinking": "",
                         "time": ts,
                         "duration": "",
                         "tools": [],
@@ -303,6 +335,11 @@ def load_conversation(conv_id: str) -> dict | None:
                         "error": "",
                     }
                     messages.append(current_bot)
+                if thinking:
+                    if current_bot["thinking"]:
+                        current_bot["thinking"] += "\n\n" + thinking
+                    else:
+                        current_bot["thinking"] = thinking
                 for idx, tc in enumerate(tool_calls):
                     if not isinstance(tc, dict):
                         continue
@@ -480,6 +517,35 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError, OSError):
                 return False
 
+        active_conv_id = conv_id
+        seen_thinking_steps = {idx for idx, _ in read_transcript_thoughts(conv_id)} if conv_id else set()
+        native_thinking_steps: set[int] = set()
+        result_payload: dict | None = None
+
+        def emit_new_transcript_thoughts() -> bool:
+            if not active_conv_id:
+                return True
+            for idx, thought in read_transcript_thoughts(active_conv_id):
+                if idx in seen_thinking_steps or idx in native_thinking_steps:
+                    continue
+                seen_thinking_steps.add(idx)
+                if not emit(
+                    "step",
+                    {
+                        "conversation_id": active_conv_id,
+                        "step_index": idx,
+                        "step_type": "thinking",
+                        "state": "DONE",
+                        "text_delta": "",
+                        "thinking_delta": thought,
+                        "tool_name": "",
+                        "tool_info": None,
+                        "duration_seconds": None,
+                    },
+                ):
+                    return False
+            return True
+
         proc = None
         try:
             proc = subprocess.Popen(
@@ -505,12 +571,18 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
 
                 ev = obj.get("event", "")
                 if ev == "init":
-                    if not emit("init", {"conversation_id": obj.get("conversation_id", "")}):
+                    if obj.get("conversation_id"):
+                        active_conv_id = obj["conversation_id"]
+                    if not emit("init", {"conversation_id": active_conv_id}):
                         break
                 elif ev == "step_update":
                     su = obj.get("step_update") or {}
+                    if su.get("conversation_id"):
+                        active_conv_id = su["conversation_id"]
+                    if su.get("thinking_delta") and su.get("step_index") is not None:
+                        native_thinking_steps.add(int(su["step_index"]))
                     payload = {
-                        "conversation_id": su.get("conversation_id", ""),
+                        "conversation_id": su.get("conversation_id", "") or active_conv_id,
                         "step_index": su.get("step_index"),
                         "step_type": su.get("step_type", ""),
                         "state": su.get("state", ""),
@@ -522,19 +594,24 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
                     }
                     if not emit("step", payload):
                         break
+                    if su.get("state") == "DONE" or su.get("step_type") == "tool":
+                        if not emit_new_transcript_thoughts():
+                            break
                 elif ev == "result":
                     res = obj.get("result") or {}
-                    emit(
-                        "done",
-                        {
-                            "conversation_id": res.get("conversation_id", ""),
-                            "status": res.get("status", ""),
-                            "response": res.get("response", ""),
-                            "duration_seconds": res.get("duration_seconds"),
-                        },
-                    )
+                    if res.get("conversation_id"):
+                        active_conv_id = res["conversation_id"]
+                    result_payload = {
+                        "conversation_id": res.get("conversation_id", "") or active_conv_id,
+                        "status": res.get("status", ""),
+                        "response": res.get("response", ""),
+                        "duration_seconds": res.get("duration_seconds"),
+                    }
 
             rc = proc.wait()
+            emit_new_transcript_thoughts()
+            if result_payload is not None:
+                emit("done", result_payload)
             if rc != 0:
                 stderr_text = proc.stderr.read().strip() if proc.stderr else ""
                 emit("error", {"error": stderr_text or f"agy exited with code {rc}"})

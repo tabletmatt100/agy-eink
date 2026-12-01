@@ -717,9 +717,22 @@
       content: "▾ ";
     }
 
-    .thinking-label {
+    .thinking-label-closed,
+    .thinking-label-open {
       font-weight: 700;
       color: var(--fg);
+    }
+
+    .thinking-label-open {
+      display: none;
+    }
+
+    details.thinking-group[open] > summary .thinking-label-closed {
+      display: none;
+    }
+
+    details.thinking-group[open] > summary .thinking-label-open {
+      display: inline;
     }
 
     .thinking-meta {
@@ -1239,6 +1252,11 @@
             pendingBot = { ...msg, tools };
           } else {
             pendingBot.tools = pendingBot.tools.concat(tools);
+            const newThinking = (msg.thinking || "").trim();
+            if (newThinking) {
+              const curThinking = (pendingBot.thinking || "").trim();
+              pendingBot.thinking = curThinking ? (curThinking + "\n\n" + newThinking) : newThinking;
+            }
             const newText = (msg.text || "").trim();
             if (newText) {
               const curText = (pendingBot.text || "").trim();
@@ -1710,7 +1728,7 @@
       const words = (text || "").trim().split(/\s+/).filter(Boolean).length;
       const meta = words ? `${words}w` : "";
       sum.innerHTML =
-        `<span><span class="thinking-caret"></span><span class="thinking-label">Thinking</span></span>` +
+        `<span><span class="thinking-caret"></span><span class="thinking-label-closed">Expand thoughts</span><span class="thinking-label-open">Hide thoughts</span></span>` +
         `<span class="thinking-meta">${escapeHtml(meta)}</span>`;
       det.appendChild(sum);
 
@@ -1758,8 +1776,7 @@
         const thinkingBox = document.createElement("div");
         thinkingBox.className = "msg-thinking";
         if (msg.thinking && msg.thinking.trim()) {
-          const hasResponse = Boolean((msg.text || "").trim());
-          thinkingBox.appendChild(createThinkingEl(msg.thinking, !hasResponse && state.streaming));
+          thinkingBox.appendChild(createThinkingEl(msg.thinking, false));
         }
         div.appendChild(thinkingBox);
 
@@ -2078,7 +2095,7 @@
         if (!dom || !dom.thinkingBox || !(botMsg.thinking || "").trim()) return;
         let det = dom.thinkingBox.querySelector("details.thinking-group");
         if (!det) {
-          det = createThinkingEl(botMsg.thinking, !session.thinkingAutoCollapsed && !(botMsg.text || "").trim());
+          det = createThinkingEl(botMsg.thinking, false);
           dom.thinkingBox.appendChild(det);
         } else {
           const body = det.querySelector(".thinking-body");
@@ -2101,7 +2118,6 @@
         if (session.thinkingDirty || (finalRender && botMsg.thinking)) {
           session.thinkingDirty = false;
           renderThinking();
-          if (finalRender && (botMsg.text || "").trim()) collapseThinkingGroup();
         }
         if (!session.dirty && !finalRender) return;
         session.dirty = false;
@@ -2329,7 +2345,6 @@
               } else if (payload.text_delta) {
                 botMsg.text += payload.text_delta;
                 if (botMsg.text.trim()) {
-                  collapseThinkingGroup();
                   collapseToolsGroup();
                 }
                 updateStatus("");
@@ -2349,7 +2364,6 @@
                 session.dirty = true;
               }
               if ((botMsg.text || "").trim()) {
-                collapseThinkingGroup();
                 collapseToolsGroup();
               }
               updateStatus("");
