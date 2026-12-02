@@ -37,6 +37,30 @@ DEFAULT_ALLOWED_ORIGINS = {
     "https://tabletmatt100.github.io",
 }
 GEMINI_MODELS = ("gemini-flash-lite-latest", "gemini-2.5-flash-lite", "gemini-flash-latest")
+DEFAULT_MODEL = "gemini-4-neon-medium"
+MODEL_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{1,100}$")
+FALLBACK_MODELS = [
+    {"id": "gemini-4-neon-medium", "label": "Gemini 4 Neon (Medium)"},
+    {"id": "gemini-4-neon-high", "label": "Gemini 4 Neon (High)"},
+    {"id": "gemini-4-neon-xhigh", "label": "Gemini 4 Neon (XHigh)"},
+    {"id": "gemini-4-neon-low", "label": "Gemini 4 Neon (Low)"},
+    {"id": "gemini-4-carbon-medium", "label": "Gemini 4 Carbon (Medium)"},
+    {"id": "gemini-4-carbon-high", "label": "Gemini 4 Carbon (High)"},
+    {"id": "gemini-4-carbon-low", "label": "Gemini 4 Carbon (Low)"},
+    {"id": "gemini-4-hydrogen-medium", "label": "Gemini 4 Hydrogen (Medium)"},
+    {"id": "gemini-4-hydrogen-high", "label": "Gemini 4 Hydrogen (High)"},
+    {"id": "gemini-4-hydrogen-xhigh", "label": "Gemini 4 Hydrogen (XHigh)"},
+    {"id": "gemini-4-hydrogen-low", "label": "Gemini 4 Hydrogen (Low)"},
+    {"id": "gemini-pro-orchestrator-neon", "label": "Orchestrator (Neon)"},
+    {"id": "gemini-pro-orchestrator", "label": "Orchestrator (Carbon)"},
+    {"id": "gemini-pro-orchestrator-argon", "label": "Orchestrator (Argon)"},
+    {"id": "claude-opus-5-5-medium", "label": "Claude Opus 5.5 (Medium)"},
+    {"id": "claude-opus-5-5-high", "label": "Claude Opus 5.5 (High)"},
+    {"id": "claude-opus-5-5-low", "label": "Claude Opus 5.5 (Low)"},
+    {"id": "claude-sonnet-5-5-medium", "label": "Claude Sonnet 5.5 (Medium)"},
+    {"id": "claude-sonnet-5-5-high", "label": "Claude Sonnet 5.5 (High)"},
+    {"id": "claude-sonnet-5-5-low", "label": "Claude Sonnet 5.5 (Low)"},
+]
 UNTITLED_VALUES = {"", "(untitled)", "untitled"}
 
 SHORT_TITLES_LOCK = threading.Lock()
@@ -44,6 +68,11 @@ SHORT_TITLES_CACHE: dict[str, dict[str, str]] = {}
 SHORT_TITLES_IN_FLIGHT: set[str] = set()
 SHORT_TITLES_SEMAPHORE = threading.Semaphore(3)
 FIRST_PROMPT_CACHE: dict[str, str] = {}
+MODELS_LOCK = threading.Lock()
+MODELS_CACHE: list[dict[str, str]] = []
+MODELS_CACHE_TS = 0.0
+MODELS_CACHE_TTL = 600.0
+CONV_LAST_MODEL: dict[str, str] = {}
 
 CONV_LIST_RE = re.compile(
     r"^([0-9a-fA-F-]{36})\s+([0-9.]+\s+[A-Za-z]+)\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+(\S+)\s*(.*)$"
@@ -310,6 +339,61 @@ def request_short_title_async(conv_id: str, source_text: str, on_done=None) -> b
 _load_short_titles_cache()
 
 
+def list_models(force_refresh: bool = False) -> list[dict[str, str]]:
+    global MODELS_CACHE, MODELS_CACHE_TS
+    now = time.time()
+    with MODELS_LOCK:
+        if not force_refresh and MODELS_CACHE and (now - MODELS_CACHE_TS) < MODELS_CACHE_TTL:
+            return list(MODELS_CACHE)
+
+    parsed: list[dict[str, str]] = []
+    try:
+        res = subprocess.run(
+            ["agy", "models"],
+            capture_output=True,
+            text=True,
+            timeout=12,
+        )
+        for raw_line in res.stdout.splitlines():
+            line = raw_line.split("\r")[-1].strip()
+            if not line:
+                continue
+            if "\t" in line:
+                mid, label = line.split("\t", 1)
+            else:
+                parts = re.split(r"\s{2,}", line, maxsplit=1)
+                if len(parts) != 2:
+                    continue
+                mid, label = parts
+            mid = mid.strip()
+            label = label.strip()
+            if mid and label and MODEL_ID_RE.match(mid):
+                parsed.append({"id": mid, "label": label})
+    except Exception:
+        pass
+
+    if parsed:
+        with MODELS_LOCK:
+            MODELS_CACHE = parsed
+            MODELS_CACHE_TS = time.time()
+        return list(parsed)
+
+    with MODELS_LOCK:
+        if MODELS_CACHE:
+            return list(MODELS_CACHE)
+    return list(FALLBACK_MODELS)
+
+
+def pick_default_model(models: list[dict[str, str]]) -> str:
+    ids = {m["id"] for m in models}
+    if DEFAULT_MODEL in ids:
+        return DEFAULT_MODEL
+    for m in models:
+        if "neon" in m["id"].lower():
+            return m["id"]
+    return models[0]["id"] if models else DEFAULT_MODEL
+
+
 def list_conversations(query: str = "", limit: int = 50) -> list[dict]:
     items: list[dict] = []
     try:
@@ -498,6 +582,7 @@ def load_conversation(conv_id: str) -> dict | None:
     current_bot: dict | None = None
     pending_tools: list[dict] = []
     first_user_title = ""
+    last_model = ""
 
     with p.open("r", encoding="utf-8", errors="replace") as f:
         for raw_line in f:
@@ -530,6 +615,9 @@ def load_conversation(conv_id: str) -> dict | None:
                     current_bot = None
                     pending_tools = []
             elif step_type == "PLANNER_RESPONSE":
+                step_model = (obj.get("model") or "").strip()
+                if step_model and MODEL_ID_RE.match(step_model):
+                    last_model = step_model
                 content = (obj.get("content") or "").strip()
                 thinking = (obj.get("thinking") or "").strip()
                 tool_calls = obj.get("tool_calls") or []
@@ -580,9 +668,15 @@ def load_conversation(conv_id: str) -> dict | None:
                         content = content[:6000] + "\n... [truncated]"
                     tool_entry["output"] = content
 
+    if not last_model:
+        last_model = CONV_LAST_MODEL.get(conv_id, "")
+    elif conv_id not in CONV_LAST_MODEL:
+        CONV_LAST_MODEL[conv_id] = last_model
+
     return {
         "id": conv_id,
         "title": first_user_title or conv_id[:8],
+        "model": last_model,
         "messages": merge_unresponded_turns(messages),
     }
 
@@ -603,6 +697,7 @@ class ChatRun:
         first_prompt: str,
         conv_id: str = "",
         initial_prompt: str = "",
+        model: str = "",
     ) -> None:
         self.run_id = uuid.uuid4().hex
         self.cmd = cmd
@@ -610,6 +705,9 @@ class ChatRun:
         self.first_prompt = first_prompt
         self.conv_id = conv_id
         self.initial_prompt = initial_prompt
+        self.model = model
+        if conv_id and model:
+            CONV_LAST_MODEL[conv_id] = model
         self._title_triggered = False
         self.events: list[tuple[str, dict]] = []
         self.pending_queue: list[dict[str, str]] = []
@@ -627,6 +725,8 @@ class ChatRun:
         if not conv_id:
             return
         self.conv_id = conv_id
+        if self.model:
+            CONV_LAST_MODEL[conv_id] = self.model
         with RUNS_LOCK:
             RUNS_BY_CONV[conv_id] = self
         if self.initial_prompt and not self._title_triggered:
@@ -783,7 +883,7 @@ class ChatRun:
         proc.stdin.flush()
 
     def _worker(self) -> None:
-        self._emit("run", {"run_id": self.run_id, "conversation_id": self.conv_id})
+        self._emit("run", {"run_id": self.run_id, "conversation_id": self.conv_id, "model": self.model})
         seen_thinking_steps = {idx for idx, _ in read_transcript_thoughts(self.conv_id)} if self.conv_id else set()
         native_thinking_steps: set[int] = set()
 
@@ -849,7 +949,7 @@ class ChatRun:
                     cid = obj.get("conversation_id", "")
                     if cid:
                         self._register_conv(cid)
-                    self._emit("init", {"conversation_id": self.conv_id, "run_id": self.run_id})
+                    self._emit("init", {"conversation_id": self.conv_id, "run_id": self.run_id, "model": self.model})
                 elif ev == "step_update":
                     su = obj.get("step_update") or {}
                     cid = su.get("conversation_id", "")
@@ -1114,6 +1214,13 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"runs": list_active_runs()})
             return
 
+        if path == "/models":
+            qs = parse_qs(parsed.query)
+            force = (qs.get("refresh") or [""])[0] in ("1", "true", "yes")
+            models = list_models(force_refresh=force)
+            self._send_json(200, {"models": models, "default_model": pick_default_model(models)})
+            return
+
         if path.startswith("/runs/") and path.endswith("/stream"):
             ident = path[len("/runs/") : -len("/stream")].strip("/")
             run = get_run(ident)
@@ -1261,6 +1368,12 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
             return
 
         conv_id = (data.get("conversation_id") or "").strip()
+        model = (data.get("model") or "").strip()
+        if model and not MODEL_ID_RE.match(model):
+            self._send_json(400, {"error": "Invalid model"})
+            return
+        if not conv_id and not model:
+            model = DEFAULT_MODEL
         cwd = (data.get("cwd") or self.default_cwd).strip()
         if not os.path.isdir(cwd):
             cwd = self.default_cwd
@@ -1274,6 +1387,8 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
             "--mode",
             "auto",
         ]
+        if model:
+            cmd.extend(["--model", model])
         effective_prompt = prompt
         if conv_id:
             cmd.extend(["--conversation", conv_id])
@@ -1295,6 +1410,7 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
             first_prompt=effective_prompt,
             conv_id=conv_id,
             initial_prompt="" if conv_id else prompt,
+            model=model,
         )
         run.start()
         self._stream_run(run)
@@ -1321,6 +1437,7 @@ def main() -> None:
         f"http://localhost:{args.port}",
         *(o.strip().rstrip("/") for o in args.allow_origin if o and o.strip()),
     }
+    threading.Thread(target=list_models, daemon=True).start()
     server = ThreadingHTTPServer((args.host, args.port), AgyBridgeHandler)
     print(
         f"agy-eink bridge listening on http://{args.host}:{args.port} "

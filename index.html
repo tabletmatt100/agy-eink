@@ -1186,10 +1186,47 @@
     form#composer {
       display: flex;
       gap: 8px;
-      padding: 10px 14px;
+      padding: 10px 14px 6px;
       border-top: 1px solid var(--divider);
       background: var(--bg);
       align-items: flex-end;
+    }
+
+    .composer-meta {
+      display: flex;
+      align-items: center;
+      padding: 0 14px 8px;
+      background: var(--bg);
+    }
+
+    .model-select {
+      max-width: 100%;
+      height: 24px;
+      padding: 0 22px 0 8px;
+      font-family: var(--font-sans);
+      font-size: 12px;
+      line-height: 24px;
+      color: var(--subtle-text);
+      background-color: var(--surface);
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23555555' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 6px center;
+      background-size: 12px 12px;
+      border: none;
+      border-radius: 4px;
+      appearance: none;
+      -webkit-appearance: none;
+      cursor: pointer;
+      text-overflow: ellipsis;
+    }
+
+    .model-select:focus {
+      outline: 1px solid var(--border-soft);
+    }
+
+    .model-select:disabled {
+      opacity: 0.55;
+      cursor: default;
     }
 
     #prompt {
@@ -1330,6 +1367,9 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
         </button>
       </form>
+      <div class="composer-meta">
+        <select id="model-select" class="model-select" aria-label="Model" title="Model"></select>
+      </div>
     </div>
   </div>
 
@@ -1345,8 +1385,35 @@
       size: "agy_eink_size",
       serif: "agy_eink_serif",
       viewMode: "agy_eink_view_mode",
-      recentOpen: "agy_eink_recent_open"
+      recentOpen: "agy_eink_recent_open",
+      model: "agy_eink_model",
+      modelsCache: "agy_eink_models_cache",
+      convModels: "agy_eink_conv_models"
     };
+
+    const DEFAULT_MODEL = "gemini-4-neon-medium";
+    const FALLBACK_MODELS = [
+      { id: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)" },
+      { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
+      { id: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)" },
+      { id: "gemini-4-neon-low", label: "Gemini 4 Neon (Low)" },
+      { id: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)" },
+      { id: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)" },
+      { id: "gemini-4-carbon-low", label: "Gemini 4 Carbon (Low)" },
+      { id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)" },
+      { id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)" },
+      { id: "gemini-4-hydrogen-xhigh", label: "Gemini 4 Hydrogen (XHigh)" },
+      { id: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (Low)" },
+      { id: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)" },
+      { id: "gemini-pro-orchestrator", label: "Orchestrator (Carbon)" },
+      { id: "gemini-pro-orchestrator-argon", label: "Orchestrator (Argon)" },
+      { id: "claude-opus-5-5-medium", label: "Claude Opus 5.5 (Medium)" },
+      { id: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)" },
+      { id: "claude-opus-5-5-low", label: "Claude Opus 5.5 (Low)" },
+      { id: "claude-sonnet-5-5-medium", label: "Claude Sonnet 5.5 (Medium)" },
+      { id: "claude-sonnet-5-5-high", label: "Claude Sonnet 5.5 (High)" },
+      { id: "claude-sonnet-5-5-low", label: "Claude Sonnet 5.5 (Low)" }
+    ];
 
     const els = {
       errorDot: document.getElementById("error-dot"),
@@ -1378,7 +1445,8 @@
       composer: document.getElementById("composer"),
       prompt: document.getElementById("prompt"),
       stopBtn: document.getElementById("stop-btn"),
-      sendBtn: document.getElementById("send-btn")
+      sendBtn: document.getElementById("send-btn"),
+      modelSelect: document.getElementById("model-select")
     };
 
     (function absorbHashToken() {
@@ -1402,6 +1470,12 @@
       convId: localStorage.getItem(LS_KEYS.convId) || "",
       viewMode: localStorage.getItem(LS_KEYS.viewMode) === "scroll" ? "scroll" : "paged",
       recentOpen: localStorage.getItem(LS_KEYS.recentOpen) === "1",
+      defaultModel: DEFAULT_MODEL,
+      models: FALLBACK_MODELS.slice(),
+      modelsLoaded: false,
+      convModels: {},
+      model: DEFAULT_MODEL,
+      modelManuallySet: false,
       pageIndex: 0,
       history: [],
       conversations: [],
@@ -1412,6 +1486,116 @@
       serverActiveRuns: new Map(),
       currentSession: null
     };
+
+    try {
+      const cachedModels = JSON.parse(localStorage.getItem(LS_KEYS.modelsCache) || "[]");
+      if (Array.isArray(cachedModels) && cachedModels.length) {
+        state.models = cachedModels.filter((m) => m && m.id && m.label);
+      }
+    } catch (_) {}
+
+    try {
+      const savedConvModels = JSON.parse(localStorage.getItem(LS_KEYS.convModels) || "{}");
+      if (savedConvModels && typeof savedConvModels === "object") {
+        state.convModels = savedConvModels;
+      }
+    } catch (_) {}
+
+    if (state.convId) {
+      state.model = state.convModels[state.convId] || localStorage.getItem(LS_KEYS.model) || DEFAULT_MODEL;
+    } else {
+      state.model = DEFAULT_MODEL;
+    }
+
+    function saveConvModel(convId, modelId) {
+      if (!convId || !modelId) return;
+      state.convModels[convId] = modelId;
+      const keys = Object.keys(state.convModels);
+      if (keys.length > 250) {
+        for (const k of keys.slice(0, keys.length - 200)) {
+          delete state.convModels[k];
+        }
+      }
+      try {
+        localStorage.setItem(LS_KEYS.convModels, JSON.stringify(state.convModels));
+      } catch (_) {}
+    }
+
+    function renderModelSelect() {
+      if (!els.modelSelect) return;
+      const cur = state.model || state.defaultModel || DEFAULT_MODEL;
+      const list = Array.isArray(state.models) && state.models.length ? state.models : FALLBACK_MODELS;
+      els.modelSelect.innerHTML = "";
+      let found = false;
+      for (const m of list) {
+        const opt = document.createElement("option");
+        opt.value = m.id;
+        opt.textContent = m.label;
+        if (m.id === cur) found = true;
+        els.modelSelect.appendChild(opt);
+      }
+      if (cur && !found) {
+        const opt = document.createElement("option");
+        opt.value = cur;
+        opt.textContent = cur;
+        els.modelSelect.appendChild(opt);
+      }
+      els.modelSelect.value = cur;
+      const selectedOpt = els.modelSelect.options[els.modelSelect.selectedIndex];
+      els.modelSelect.title = selectedOpt ? `Model: ${selectedOpt.textContent}` : "Model";
+    }
+
+    function setSelectedModel(modelId, persist = true) {
+      const next = (modelId || "").trim() || state.defaultModel || DEFAULT_MODEL;
+      state.model = next;
+      if (persist) {
+        try { localStorage.setItem(LS_KEYS.model, next); } catch (_) {}
+      }
+      renderModelSelect();
+    }
+
+    async function loadModels() {
+      const base = state.bridgeUrl.replace(/\/+$/, "");
+      try {
+        const res = await fetch(`${base}/models`, { method: "GET", headers: apiHeaders() });
+        if (res.status === 401) {
+          showAuthBanner();
+          return;
+        }
+        if (!res.ok) return;
+        const data = await res.json();
+        if (Array.isArray(data.models) && data.models.length) {
+          state.models = data.models;
+          state.modelsLoaded = true;
+          try { localStorage.setItem(LS_KEYS.modelsCache, JSON.stringify(data.models)); } catch (_) {}
+        }
+        if (data.default_model) {
+          state.defaultModel = data.default_model;
+          if (!state.convId && !state.modelManuallySet) {
+            state.model = state.defaultModel;
+          }
+        }
+        renderModelSelect();
+      } catch (_) {}
+    }
+
+    async function syncCurrentConvModel() {
+      const convId = state.convId;
+      if (!convId || state.convModels[convId] || state.modelManuallySet) return;
+      const base = state.bridgeUrl.replace(/\/+$/, "");
+      try {
+        const res = await fetch(`${base}/conversations/${encodeURIComponent(convId)}`, { method: "GET", headers: apiHeaders() });
+        if (!res.ok) return;
+        const data = await res.json();
+        const m = (data.model || "").trim();
+        if (m) {
+          saveConvModel(convId, m);
+          if (state.convId === convId && !state.modelManuallySet) {
+            setSelectedModel(m);
+          }
+        }
+      } catch (_) {}
+    }
 
     function apiHeaders(extra = {}) {
       const headers = { ...extra };
@@ -2156,6 +2340,8 @@
           renderRecentConvos();
           renderSidebarList();
           loadAllConversations();
+          if (!state.modelsLoaded) loadModels();
+          if (state.convId && !state.convModels[state.convId]) syncCurrentConvModel();
 
           if (!state.streaming) {
             const savedRun = getSavedActiveRun();
@@ -2233,6 +2419,7 @@
       els.sendBtn.setAttribute("title", active ? "Queue message" : "Send");
       els.prompt.disabled = false;
       els.prompt.placeholder = active ? "Queue a follow-up..." : "Message agy...";
+      if (els.modelSelect) els.modelSelect.disabled = active;
       els.messages.querySelectorAll("[data-retry-msg]").forEach((btn) => {
         btn.disabled = active;
       });
@@ -2355,13 +2542,14 @@
       }
     }
 
-    async function runStreamSession({ targetHistory, botMsg, botIdx, initialConvId, initialRunId, url, fetchOptions }) {
+    async function runStreamSession({ targetHistory, botMsg, botIdx, initialConvId, initialRunId, initialModel = "", url, fetchOptions }) {
       let curBotMsg = botMsg;
       let curBotIdx = botIdx;
       const session = {
         key: initialConvId || ("__pending_" + (++pendingSessionSeq)),
         convId: initialConvId || "",
         runId: initialRunId || "",
+        model: initialModel || "",
         history: targetHistory,
         botMsg: curBotMsg,
         botIdx: curBotIdx,
@@ -2717,14 +2905,24 @@
 
             if (evName === "run") {
               if (payload.run_id) session.runId = payload.run_id;
+              if (payload.model) session.model = payload.model;
               if (payload.conversation_id) setSessionConvId(payload.conversation_id);
+              if (session.convId && session.model) {
+                saveConvModel(session.convId, session.model);
+                if (isAttached() && state.model !== session.model) setSelectedModel(session.model);
+              }
               if (session.runId) {
                 saveActiveRun(session.runId, session.convId);
                 if (session.convId) state.serverActiveRuns.set(session.convId, session.runId);
               }
             } else if (evName === "init") {
               if (payload.run_id && !session.runId) session.runId = payload.run_id;
+              if (payload.model) session.model = payload.model;
               if (payload.conversation_id) setSessionConvId(payload.conversation_id);
+              if (session.convId && session.model) {
+                saveConvModel(session.convId, session.model);
+                if (isAttached() && state.model !== session.model) setSelectedModel(session.model);
+              }
             } else if (evName === "title") {
               if (payload.conversation_id) {
                 upsertConversationTitle(payload.conversation_id, payload.title || "", payload.short_title || "");
@@ -2958,6 +3156,8 @@
       }
 
       const initialConvId = state.convId || "";
+      const selectedModel = state.model || state.defaultModel || DEFAULT_MODEL;
+      if (initialConvId) saveConvModel(initialConvId, selectedModel);
       const url = state.bridgeUrl.replace(/\/+$/, "") + "/chat";
       return runStreamSession({
         targetHistory,
@@ -2965,6 +3165,7 @@
         botIdx,
         initialConvId,
         initialRunId: "",
+        initialModel: selectedModel,
         url,
         fetchOptions: {
           method: "POST",
@@ -2972,7 +3173,8 @@
           body: JSON.stringify({
             prompt: text,
             conversation_id: initialConvId,
-            cwd: state.cwd
+            cwd: state.cwd,
+            model: selectedModel
           })
         }
       });
@@ -3060,12 +3262,21 @@
       state.convId = "";
       state.history = [];
       state.pageIndex = 0;
+      state.modelManuallySet = false;
+      setSelectedModel(state.defaultModel || DEFAULT_MODEL);
       saveHistory();
       renderAll(true);
       renderRecentConvos();
       renderSidebarList();
       els.prompt.focus();
     });
+
+    if (els.modelSelect) {
+      els.modelSelect.addEventListener("change", () => {
+        state.modelManuallySet = true;
+        setSelectedModel(els.modelSelect.value);
+      });
+    }
 
     els.prevPage.addEventListener("click", () => goToPage(state.pageIndex - 1));
     els.nextPage.addEventListener("click", () => goToPage(state.pageIndex + 1));
@@ -3442,6 +3653,8 @@
         state.convId = existingSession.convId;
         state.history = existingSession.history;
         state.pageIndex = Math.max(0, getPages().length - 1);
+        state.modelManuallySet = false;
+        setSelectedModel(existingSession.model || state.convModels[convId] || state.defaultModel || DEFAULT_MODEL);
         saveHistory();
         closeSidebar();
         detachCurrentSession();
@@ -3477,6 +3690,10 @@
         state.convId = data.id || convId;
         state.history = mergeUnrespondedTurns(Array.isArray(data.messages) ? data.messages : []);
         state.pageIndex = Math.max(0, getPages().length - 1);
+        const convModel = (data.model || "").trim();
+        if (convModel) saveConvModel(state.convId, convModel);
+        state.modelManuallySet = false;
+        setSelectedModel(convModel || state.convModels[state.convId] || state.defaultModel || DEFAULT_MODEL);
         saveHistory();
         closeSidebar();
         renderAll(state.viewMode === "paged");
@@ -3569,6 +3786,7 @@
     });
 
     renderAll();
+    renderModelSelect();
     renderRecentConvos();
     renderSidebarList();
     checkHealth();
