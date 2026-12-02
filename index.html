@@ -54,19 +54,33 @@
       margin: 0 auto;
     }
 
-    /* Header */
-    header {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 8px 14px;
+    /* Collapsible recent chats bar */
+    #recent-bar {
+      display: none;
+      padding: 6px 14px 8px;
       border-bottom: 1px solid var(--divider);
       background: var(--bg);
       flex-shrink: 0;
     }
 
+    #recent-bar.open {
+      display: block;
+    }
+
     #sidebar-btn {
       position: relative;
+    }
+
+    #recent-toggle.active {
+      background: var(--surface);
+    }
+
+    #recent-toggle svg {
+      transition: transform 0.14s ease-out;
+    }
+
+    #recent-toggle.active svg {
+      transform: rotate(180deg);
     }
 
     .error-dot {
@@ -1025,7 +1039,7 @@
       display: block;
     }
 
-    /* Paginator & view mode bar (above messages) */
+    /* Top navigation bar */
     .nav-bar {
       display: flex;
       align-items: center;
@@ -1037,6 +1051,7 @@
       flex-shrink: 0;
     }
 
+    .nav-left,
     .nav-actions {
       display: flex;
       align-items: center;
@@ -1157,30 +1172,16 @@
   </aside>
 
   <div class="app">
-    <header>
-      <button id="sidebar-btn" class="icon-btn" type="button" aria-label="All conversations" title="All conversations" aria-expanded="false" aria-controls="sidebar">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
-        <span id="error-dot" class="error-dot" role="status" aria-label="Bridge offline" title="Bridge offline"></span>
-      </button>
-      <nav id="recent-convos" class="recent-convos" aria-label="Recent conversations"></nav>
-    </header>
-
-    <div id="offline-banner">
-      <div>Bridge offline. Run <code>python3 ~/agy-eink/bridge.py</code></div>
-      <button id="retry-btn" class="icon-btn" type="button" aria-label="Retry connection" title="Retry connection">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
-      </button>
-    </div>
-
-    <div id="auth-banner">
-      <div id="auth-msg">Bridge token required. Run <code>~/agy-eink/ensure-bridge.sh token</code></div>
-      <form id="auth-form" class="auth-row">
-        <input id="auth-token-input" type="password" placeholder="Paste bridge token..." autocomplete="off" spellcheck="false" />
-        <button id="auth-token-save" type="submit">Save</button>
-      </form>
-    </div>
-
-    <div class="nav-bar">
+    <header class="nav-bar">
+      <div class="nav-left">
+        <button id="sidebar-btn" class="icon-btn" type="button" aria-label="All conversations" title="All conversations" aria-expanded="false" aria-controls="sidebar">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
+          <span id="error-dot" class="error-dot" role="status" aria-label="Bridge offline" title="Bridge offline"></span>
+        </button>
+        <button id="recent-toggle" class="icon-btn" type="button" aria-label="Show recent chats" title="Show recent chats" aria-expanded="false" aria-controls="recent-bar">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+        </button>
+      </div>
       <div id="paginator" class="paginator">
         <button id="prev-page" class="icon-btn" type="button" aria-label="Previous page" title="Previous page">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
@@ -1196,6 +1197,25 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
         </button>
       </div>
+    </header>
+
+    <div id="recent-bar" aria-hidden="true">
+      <nav id="recent-convos" class="recent-convos" aria-label="Recent conversations"></nav>
+    </div>
+
+    <div id="offline-banner">
+      <div>Bridge offline. Run <code>python3 ~/agy-eink/bridge.py</code></div>
+      <button id="retry-btn" class="icon-btn" type="button" aria-label="Retry connection" title="Retry connection">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+      </button>
+    </div>
+
+    <div id="auth-banner">
+      <div id="auth-msg">Bridge token required. Run <code>~/agy-eink/ensure-bridge.sh token</code></div>
+      <form id="auth-form" class="auth-row">
+        <input id="auth-token-input" type="password" placeholder="Paste bridge token..." autocomplete="off" spellcheck="false" />
+        <button id="auth-token-save" type="submit">Save</button>
+      </form>
     </div>
 
     <main id="messages" aria-live="polite"></main>
@@ -1219,11 +1239,14 @@
       convosCache: "agy_eink_convos_cache",
       size: "agy_eink_size",
       serif: "agy_eink_serif",
-      viewMode: "agy_eink_view_mode"
+      viewMode: "agy_eink_view_mode",
+      recentOpen: "agy_eink_recent_open"
     };
 
     const els = {
       errorDot: document.getElementById("error-dot"),
+      recentBar: document.getElementById("recent-bar"),
+      recentToggle: document.getElementById("recent-toggle"),
       recentConvos: document.getElementById("recent-convos"),
       sidebarBtn: document.getElementById("sidebar-btn"),
       sidebar: document.getElementById("sidebar"),
@@ -1271,6 +1294,7 @@
       cwd: localStorage.getItem(LS_KEYS.cwd) || "",
       convId: localStorage.getItem(LS_KEYS.convId) || "",
       viewMode: localStorage.getItem(LS_KEYS.viewMode) === "scroll" ? "scroll" : "paged",
+      recentOpen: localStorage.getItem(LS_KEYS.recentOpen) === "1",
       pageIndex: 0,
       history: [],
       conversations: [],
@@ -3052,6 +3076,26 @@
       if (els.sidebar.classList.contains("open")) closeSidebar();
       else openSidebar();
     }
+
+    function setRecentBarOpen(open, save = true) {
+      state.recentOpen = Boolean(open);
+      els.recentBar.classList.toggle("open", state.recentOpen);
+      els.recentBar.setAttribute("aria-hidden", state.recentOpen ? "false" : "true");
+      els.recentToggle.classList.toggle("active", state.recentOpen);
+      els.recentToggle.setAttribute("aria-expanded", state.recentOpen ? "true" : "false");
+      const label = state.recentOpen ? "Hide recent chats" : "Show recent chats";
+      els.recentToggle.setAttribute("aria-label", label);
+      els.recentToggle.setAttribute("title", label);
+      if (save) {
+        try { localStorage.setItem(LS_KEYS.recentOpen, state.recentOpen ? "1" : "0"); } catch (_) {}
+      }
+    }
+
+    setRecentBarOpen(state.recentOpen, false);
+
+    els.recentToggle.addEventListener("click", () => {
+      setRecentBarOpen(!state.recentOpen, true);
+    });
 
     els.sidebarBtn.addEventListener("click", toggleSidebar);
     els.sidebarClose.addEventListener("click", closeSidebar);
