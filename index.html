@@ -36,6 +36,8 @@
       font-family: var(--font-body);
       font-size: var(--font-size);
       line-height: 1.55;
+      -webkit-text-size-adjust: 100%;
+      text-size-adjust: 100%;
     }
 
     body.font-serif {
@@ -396,11 +398,14 @@
     }
 
     .conv-title {
-      font-size: 14px;
+      font-size: 13.5px;
       font-weight: 600;
       color: var(--fg);
-      line-height: 1.35;
+      line-height: 1.3;
       margin-bottom: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     .conv-meta {
@@ -438,6 +443,15 @@
     @keyframes conv-orbit {
       from { transform: rotate(0deg); }
       to { transform: rotate(360deg); }
+    }
+
+    .conv-unread-dot {
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--fg);
+      flex-shrink: 0;
     }
 
     .conv-snippet {
@@ -637,6 +651,8 @@
     }
 
     .msg-body {
+      font-size: var(--font-size);
+      line-height: 1.55;
       word-wrap: break-word;
       overflow-wrap: anywhere;
     }
@@ -923,6 +939,26 @@
       gap: 6px;
     }
 
+    .tools-group-list:not(.show-all) > details.tool-item.tool-older {
+      display: none;
+    }
+
+    .tools-more-btn {
+      align-self: flex-start;
+      padding: 3px 8px;
+      background: var(--surface);
+      border: 1px solid var(--divider);
+      border-radius: 4px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--subtle-text);
+      cursor: pointer;
+    }
+
+    .tools-more-btn:active {
+      background: var(--surface-strong);
+    }
+
     details.tool-item {
       background: var(--surface);
       border: 1px solid var(--divider);
@@ -1186,47 +1222,77 @@
     form#composer {
       display: flex;
       gap: 8px;
-      padding: 10px 14px 6px;
+      padding: 10px 14px;
       border-top: 1px solid var(--divider);
       background: var(--bg);
       align-items: flex-end;
     }
 
-    .composer-meta {
-      display: flex;
+    .model-toggle {
+      position: relative;
+      display: inline-flex;
+      flex-direction: column;
       align-items: center;
-      padding: 0 14px 8px;
-      background: var(--bg);
-    }
-
-    .model-select {
-      max-width: 100%;
-      height: 24px;
-      padding: 0 22px 0 8px;
-      font-family: var(--font-sans);
-      font-size: 12px;
-      line-height: 24px;
-      color: var(--subtle-text);
-      background-color: var(--surface);
-      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23555555' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
-      background-repeat: no-repeat;
-      background-position: right 6px center;
-      background-size: 12px 12px;
-      border: none;
+      justify-content: center;
+      gap: 3px;
+      height: 36px;
+      min-width: 36px;
+      padding: 0 3px;
       border-radius: 4px;
-      appearance: none;
-      -webkit-appearance: none;
       cursor: pointer;
-      text-overflow: ellipsis;
+      user-select: none;
+      flex-shrink: 0;
+      -webkit-tap-highlight-color: transparent;
     }
 
-    .model-select:focus {
-      outline: 1px solid var(--border-soft);
+    .model-toggle input {
+      position: absolute;
+      opacity: 0;
+      width: 0;
+      height: 0;
+      pointer-events: none;
     }
 
-    .model-select:disabled {
-      opacity: 0.55;
-      cursor: default;
+    .model-track {
+      position: relative;
+      width: 28px;
+      height: 15px;
+      border-radius: 999px;
+      background: #d4d4d4;
+      transition: background 0.15s ease;
+    }
+
+    .model-thumb {
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: #fff;
+      transition: transform 0.15s ease;
+    }
+
+    .model-toggle input:checked + .model-track {
+      background: #333;
+    }
+
+    .model-toggle input:checked + .model-track .model-thumb {
+      transform: translateX(13px);
+    }
+
+    .model-toggle input:focus-visible + .model-track {
+      outline: 1px solid var(--fg);
+      outline-offset: 2px;
+    }
+
+    .model-lbl {
+      font-family: var(--font-sans);
+      font-size: 9px;
+      font-weight: 600;
+      line-height: 1;
+      letter-spacing: 0.02em;
+      color: var(--subtle-text);
     }
 
     #prompt {
@@ -1359,6 +1425,11 @@
     <div class="composer-wrap">
       <div id="queue-bar" aria-live="polite" aria-label="Queued messages"></div>
       <form id="composer">
+        <label id="model-toggle" class="model-toggle" title="Model: Neon Medium (switch for Hydrogen Low)">
+          <input id="model-switch" type="checkbox" aria-label="Switch between Neon Medium and Hydrogen Low" />
+          <span class="model-track" aria-hidden="true"><span class="model-thumb"></span></span>
+          <span id="model-lbl" class="model-lbl">Neon</span>
+        </label>
         <textarea id="prompt" rows="1" placeholder="Message agy..."></textarea>
         <button id="stop-btn" type="button" aria-label="Stop" title="Stop">
           <svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>
@@ -1367,9 +1438,6 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
         </button>
       </form>
-      <div class="composer-meta">
-        <select id="model-select" class="model-select" aria-label="Model" title="Model"></select>
-      </div>
     </div>
   </div>
 
@@ -1387,33 +1455,14 @@
       viewMode: "agy_eink_view_mode",
       recentOpen: "agy_eink_recent_open",
       model: "agy_eink_model",
-      modelsCache: "agy_eink_models_cache",
-      convModels: "agy_eink_conv_models"
+      convModels: "agy_eink_conv_models",
+      unreadConvs: "agy_eink_unread_convs",
+      seenModified: "agy_eink_seen_modified"
     };
 
-    const DEFAULT_MODEL = "gemini-4-neon-medium";
-    const FALLBACK_MODELS = [
-      { id: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)" },
-      { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
-      { id: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)" },
-      { id: "gemini-4-neon-low", label: "Gemini 4 Neon (Low)" },
-      { id: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)" },
-      { id: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)" },
-      { id: "gemini-4-carbon-low", label: "Gemini 4 Carbon (Low)" },
-      { id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)" },
-      { id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)" },
-      { id: "gemini-4-hydrogen-xhigh", label: "Gemini 4 Hydrogen (XHigh)" },
-      { id: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (Low)" },
-      { id: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)" },
-      { id: "gemini-pro-orchestrator", label: "Orchestrator (Carbon)" },
-      { id: "gemini-pro-orchestrator-argon", label: "Orchestrator (Argon)" },
-      { id: "claude-opus-5-5-medium", label: "Claude Opus 5.5 (Medium)" },
-      { id: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)" },
-      { id: "claude-opus-5-5-low", label: "Claude Opus 5.5 (Low)" },
-      { id: "claude-sonnet-5-5-medium", label: "Claude Sonnet 5.5 (Medium)" },
-      { id: "claude-sonnet-5-5-high", label: "Claude Sonnet 5.5 (High)" },
-      { id: "claude-sonnet-5-5-low", label: "Claude Sonnet 5.5 (Low)" }
-    ];
+    const MODEL_NEON = "gemini-4-neon-medium";
+    const MODEL_HYDRO = "gemini-4-hydrogen-low";
+    const DEFAULT_MODEL = MODEL_NEON;
 
     const els = {
       errorDot: document.getElementById("error-dot"),
@@ -1446,7 +1495,9 @@
       prompt: document.getElementById("prompt"),
       stopBtn: document.getElementById("stop-btn"),
       sendBtn: document.getElementById("send-btn"),
-      modelSelect: document.getElementById("model-select")
+      modelToggle: document.getElementById("model-toggle"),
+      modelSwitch: document.getElementById("model-switch"),
+      modelLbl: document.getElementById("model-lbl")
     };
 
     (function absorbHashToken() {
@@ -1471,8 +1522,6 @@
       viewMode: localStorage.getItem(LS_KEYS.viewMode) === "scroll" ? "scroll" : "paged",
       recentOpen: localStorage.getItem(LS_KEYS.recentOpen) === "1",
       defaultModel: DEFAULT_MODEL,
-      models: FALLBACK_MODELS.slice(),
-      modelsLoaded: false,
       convModels: {},
       model: DEFAULT_MODEL,
       modelManuallySet: false,
@@ -1484,15 +1533,11 @@
       streaming: false,
       activeStreams: new Map(),
       serverActiveRuns: new Map(),
-      currentSession: null
+      currentSession: null,
+      unreadConvs: new Set(),
+      seenModified: {},
+      seenModifiedInitialized: false
     };
-
-    try {
-      const cachedModels = JSON.parse(localStorage.getItem(LS_KEYS.modelsCache) || "[]");
-      if (Array.isArray(cachedModels) && cachedModels.length) {
-        state.models = cachedModels.filter((m) => m && m.id && m.label);
-      }
-    } catch (_) {}
 
     try {
       const savedConvModels = JSON.parse(localStorage.getItem(LS_KEYS.convModels) || "{}");
@@ -1501,15 +1546,82 @@
       }
     } catch (_) {}
 
+    try {
+      const savedUnread = JSON.parse(localStorage.getItem(LS_KEYS.unreadConvs) || "[]");
+      if (Array.isArray(savedUnread)) {
+        for (const id of savedUnread) {
+          if (typeof id === "string" && id) state.unreadConvs.add(id);
+        }
+      }
+    } catch (_) {}
+
+    try {
+      const rawSeen = localStorage.getItem(LS_KEYS.seenModified);
+      if (rawSeen) {
+        const parsedSeen = JSON.parse(rawSeen);
+        if (parsedSeen && typeof parsedSeen === "object") {
+          state.seenModified = parsedSeen;
+          state.seenModifiedInitialized = Object.keys(parsedSeen).length > 0;
+        }
+      }
+    } catch (_) {}
+
+    function saveUnreadState() {
+      try {
+        localStorage.setItem(LS_KEYS.unreadConvs, JSON.stringify(Array.from(state.unreadConvs)));
+      } catch (_) {}
+      try {
+        const keys = Object.keys(state.seenModified);
+        if (keys.length > 300) {
+          const trimmed = {};
+          for (const k of keys.slice(-250)) trimmed[k] = state.seenModified[k];
+          state.seenModified = trimmed;
+        }
+        localStorage.setItem(LS_KEYS.seenModified, JSON.stringify(state.seenModified));
+      } catch (_) {}
+    }
+
+    function isConvUnread(convId) {
+      return Boolean(convId && convId !== state.convId && state.unreadConvs.has(convId));
+    }
+
+    function markConvUnread(convId) {
+      if (!convId || convId === state.convId) return;
+      if (!state.unreadConvs.has(convId)) {
+        state.unreadConvs.add(convId);
+        saveUnreadState();
+      }
+    }
+
+    function markConvRead(convId, modified) {
+      if (!convId) return;
+      let changed = state.unreadConvs.delete(convId);
+      const item = state.conversations.find((c) => c.id === convId);
+      const mod = modified || (item && item.modified) || "";
+      if (mod && mod !== "just now" && state.seenModified[convId] !== mod) {
+        state.seenModified[convId] = mod;
+        changed = true;
+      }
+      if (changed) saveUnreadState();
+    }
+
     if (state.convId) {
-      state.model = state.convModels[state.convId] || localStorage.getItem(LS_KEYS.model) || DEFAULT_MODEL;
+      state.unreadConvs.delete(state.convId);
+    }
+
+    function normalizeModel(modelId) {
+      return (modelId || "").trim() === MODEL_HYDRO ? MODEL_HYDRO : MODEL_NEON;
+    }
+
+    if (state.convId) {
+      state.model = normalizeModel(state.convModels[state.convId] || localStorage.getItem(LS_KEYS.model) || DEFAULT_MODEL);
     } else {
       state.model = DEFAULT_MODEL;
     }
 
     function saveConvModel(convId, modelId) {
       if (!convId || !modelId) return;
-      state.convModels[convId] = modelId;
+      state.convModels[convId] = normalizeModel(modelId);
       const keys = Object.keys(state.convModels);
       if (keys.length > 250) {
         for (const k of keys.slice(0, keys.length - 200)) {
@@ -1522,61 +1634,24 @@
     }
 
     function renderModelSelect() {
-      if (!els.modelSelect) return;
-      const cur = state.model || state.defaultModel || DEFAULT_MODEL;
-      const list = Array.isArray(state.models) && state.models.length ? state.models : FALLBACK_MODELS;
-      els.modelSelect.innerHTML = "";
-      let found = false;
-      for (const m of list) {
-        const opt = document.createElement("option");
-        opt.value = m.id;
-        opt.textContent = m.label;
-        if (m.id === cur) found = true;
-        els.modelSelect.appendChild(opt);
+      if (!els.modelSwitch) return;
+      const isHydro = normalizeModel(state.model) === MODEL_HYDRO;
+      els.modelSwitch.checked = isHydro;
+      if (els.modelLbl) els.modelLbl.textContent = isHydro ? "Hydro" : "Neon";
+      if (els.modelToggle) {
+        els.modelToggle.title = isHydro
+          ? "Model: Hydrogen Low (switch for Neon Medium)"
+          : "Model: Neon Medium (switch for Hydrogen Low)";
       }
-      if (cur && !found) {
-        const opt = document.createElement("option");
-        opt.value = cur;
-        opt.textContent = cur;
-        els.modelSelect.appendChild(opt);
-      }
-      els.modelSelect.value = cur;
-      const selectedOpt = els.modelSelect.options[els.modelSelect.selectedIndex];
-      els.modelSelect.title = selectedOpt ? `Model: ${selectedOpt.textContent}` : "Model";
     }
 
     function setSelectedModel(modelId, persist = true) {
-      const next = (modelId || "").trim() || state.defaultModel || DEFAULT_MODEL;
+      const next = normalizeModel(modelId);
       state.model = next;
       if (persist) {
         try { localStorage.setItem(LS_KEYS.model, next); } catch (_) {}
       }
       renderModelSelect();
-    }
-
-    async function loadModels() {
-      const base = state.bridgeUrl.replace(/\/+$/, "");
-      try {
-        const res = await fetch(`${base}/models`, { method: "GET", headers: apiHeaders() });
-        if (res.status === 401) {
-          showAuthBanner();
-          return;
-        }
-        if (!res.ok) return;
-        const data = await res.json();
-        if (Array.isArray(data.models) && data.models.length) {
-          state.models = data.models;
-          state.modelsLoaded = true;
-          try { localStorage.setItem(LS_KEYS.modelsCache, JSON.stringify(data.models)); } catch (_) {}
-        }
-        if (data.default_model) {
-          state.defaultModel = data.default_model;
-          if (!state.convId && !state.modelManuallySet) {
-            state.model = state.defaultModel;
-          }
-        }
-        renderModelSelect();
-      } catch (_) {}
     }
 
     async function syncCurrentConvModel() {
@@ -2126,6 +2201,41 @@
         `</span><span class="tool-dur">${escapeHtml(rightLabel)}</span>`;
     }
 
+    const DEFAULT_VISIBLE_TOOLS = 3;
+
+    function syncToolsListVisibility(groupEl) {
+      if (!groupEl) return;
+      const list = groupEl.querySelector(".tools-group-list");
+      if (!list) return;
+      const items = Array.from(list.querySelectorAll(":scope > details.tool-item"));
+      const hiddenCount = Math.max(0, items.length - DEFAULT_VISIBLE_TOOLS);
+      const showAll = groupEl.dataset.showAllTools === "1";
+
+      for (let i = 0; i < items.length; i++) {
+        items[i].classList.toggle("tool-older", i < hiddenCount);
+      }
+      list.classList.toggle("show-all", showAll);
+
+      let btn = list.querySelector(":scope > .tools-more-btn");
+      if (hiddenCount > 0) {
+        if (!btn) {
+          btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "tools-more-btn";
+          btn.addEventListener("click", () => {
+            groupEl.dataset.showAllTools = groupEl.dataset.showAllTools === "1" ? "0" : "1";
+            syncToolsListVisibility(groupEl);
+          });
+          list.insertBefore(btn, list.firstChild);
+        }
+        btn.textContent = showAll
+          ? `Show last ${DEFAULT_VISIBLE_TOOLS}`
+          : `Show ${hiddenCount} earlier`;
+      } else if (btn) {
+        btn.remove();
+      }
+    }
+
     function createToolsGroupEl(tools, isOpen = false) {
       const group = document.createElement("details");
       group.className = "tools-group";
@@ -2141,6 +2251,7 @@
         list.appendChild(createToolEl(t));
       }
       group.appendChild(list);
+      syncToolsListVisibility(group);
       return group;
     }
 
@@ -2192,20 +2303,16 @@
         div.dataset.msgIndex = String(msgIndex);
       }
 
-      const head = document.createElement("div");
-      head.className = "msg-head";
-      const meta = msg.duration ? `${msg.time || ""} · ${msg.duration}` : (msg.time || "");
-      const roleLabel = msg.role === "user" ? "YOU" : "AGY";
       if (isPaged) {
+        const head = document.createElement("div");
+        head.className = "msg-head";
         head.setAttribute("data-toggle-collapse", "");
         head.setAttribute("role", "button");
         head.setAttribute("tabindex", "0");
         head.setAttribute("aria-expanded", String(!isCollapsed));
-        head.innerHTML = `<span class="msg-head-left">${ICON_CHEVRON}<span>${roleLabel}</span></span><span class="msg-meta">${escapeHtml(meta)}</span>`;
-      } else {
-        head.innerHTML = `<span>${roleLabel}</span><span class="msg-meta">${escapeHtml(meta)}</span>`;
+        head.innerHTML = `<span class="msg-head-left">${ICON_CHEVRON}</span>`;
+        div.appendChild(head);
       }
-      div.appendChild(head);
 
       if (isPaged) {
         const preview = document.createElement("div");
@@ -2331,16 +2438,21 @@
           els.offlineBanner.classList.remove("show");
           els.authBanner.classList.remove("show");
           const runs = Array.isArray(data.active_runs) ? data.active_runs : [];
+          const prevServerRuns = new Set(state.serverActiveRuns.keys());
           state.serverActiveRuns.clear();
           for (const r of runs) {
             if (r && r.conversation_id && r.run_id) {
               state.serverActiveRuns.set(r.conversation_id, r.run_id);
             }
           }
+          for (const prevCid of prevServerRuns) {
+            if (!state.serverActiveRuns.has(prevCid) && !state.activeStreams.has(prevCid) && prevCid !== state.convId) {
+              markConvUnread(prevCid);
+            }
+          }
           renderRecentConvos();
           renderSidebarList();
           loadAllConversations();
-          if (!state.modelsLoaded) loadModels();
           if (state.convId && !state.convModels[state.convId]) syncCurrentConvModel();
 
           if (!state.streaming) {
@@ -2419,7 +2531,6 @@
       els.sendBtn.setAttribute("title", active ? "Queue message" : "Send");
       els.prompt.disabled = false;
       els.prompt.placeholder = active ? "Queue a follow-up..." : "Message agy...";
-      if (els.modelSelect) els.modelSelect.disabled = active;
       els.messages.querySelectorAll("[data-retry-msg]").forEach((btn) => {
         btn.disabled = active;
       });
@@ -2842,6 +2953,7 @@
         } else {
           listEl.appendChild(nextEl);
         }
+        syncToolsListVisibility(groupEl);
         updateToolsGroupSummary(groupEl, curBotMsg.tools);
       };
 
@@ -2909,7 +3021,9 @@
               if (payload.conversation_id) setSessionConvId(payload.conversation_id);
               if (session.convId && session.model) {
                 saveConvModel(session.convId, session.model);
-                if (isAttached() && state.model !== session.model) setSelectedModel(session.model);
+                if (isAttached() && !state.modelManuallySet && state.model !== normalizeModel(session.model)) {
+                  setSelectedModel(session.model);
+                }
               }
               if (session.runId) {
                 saveActiveRun(session.runId, session.convId);
@@ -2921,11 +3035,18 @@
               if (payload.conversation_id) setSessionConvId(payload.conversation_id);
               if (session.convId && session.model) {
                 saveConvModel(session.convId, session.model);
-                if (isAttached() && state.model !== session.model) setSelectedModel(session.model);
+                if (isAttached() && !state.modelManuallySet && state.model !== normalizeModel(session.model)) {
+                  setSelectedModel(session.model);
+                }
               }
             } else if (evName === "title") {
               if (payload.conversation_id) {
-                upsertConversationTitle(payload.conversation_id, payload.title || "", payload.short_title || "");
+                upsertConversationTitle(
+                  payload.conversation_id,
+                  payload.title || "",
+                  payload.short_title || "",
+                  payload.sidebar_title || ""
+                );
               }
             } else if (evName === "queued") {
               const qid = payload.queue_id || "";
@@ -3004,8 +3125,6 @@
               if (payload.conversation_id) setSessionConvId(payload.conversation_id);
               if (typeof payload.duration_seconds === "number") {
                 curBotMsg.duration = payload.duration_seconds.toFixed(1) + "s";
-                const dom = ensureDom();
-                if (dom && dom.metaEl) dom.metaEl.textContent = `${curBotMsg.time} · ${curBotMsg.duration}`;
               }
               if (!curBotMsg.text && payload.response) {
                 curBotMsg.text = payload.response;
@@ -3016,7 +3135,12 @@
               }
               updateStatus("");
               flushRender(true);
-              if (isAttached()) saveHistory();
+              if (isAttached()) {
+                saveHistory();
+                if (session.convId) markConvRead(session.convId);
+              } else if (session.convId) {
+                markConvUnread(session.convId);
+              }
             } else if (evName === "stopped") {
               session.queuedItems = [];
               if (isAttached()) renderQueueBar();
@@ -3156,7 +3280,8 @@
       }
 
       const initialConvId = state.convId || "";
-      const selectedModel = state.model || state.defaultModel || DEFAULT_MODEL;
+      const selectedModel = normalizeModel(state.model);
+      state.modelManuallySet = false;
       if (initialConvId) saveConvModel(initialConvId, selectedModel);
       const url = state.bridgeUrl.replace(/\/+$/, "") + "/chat";
       return runStreamSession({
@@ -3271,10 +3396,10 @@
       els.prompt.focus();
     });
 
-    if (els.modelSelect) {
-      els.modelSelect.addEventListener("change", () => {
+    if (els.modelSwitch) {
+      els.modelSwitch.addEventListener("change", () => {
         state.modelManuallySet = true;
-        setSelectedModel(els.modelSelect.value);
+        setSelectedModel(els.modelSwitch.checked ? MODEL_HYDRO : MODEL_NEON);
       });
     }
 
@@ -3372,25 +3497,32 @@
       btn.type = "button";
       btn.className = "conv-item" + (item.id === state.convId ? " current" : "");
       btn.dataset.convId = item.id;
-      const liveDot = isConvStreaming(item.id)
+      const fullTitle = item.title || item.id.slice(0, 8);
+      const displayTitle = item.sidebar_title || fullTitle;
+      btn.title = fullTitle;
+      const streaming = isConvStreaming(item.id);
+      const statusDot = streaming
         ? '<span class="conv-running-dot" aria-label="Running" title="Running"></span>'
-        : "";
+        : (isConvUnread(item.id)
+          ? '<span class="conv-unread-dot" aria-label="Unread" title="Unread"></span>'
+          : "");
       btn.innerHTML =
-        `<div class="conv-title">${escapeHtml(item.title || item.id.slice(0, 8))}</div>` +
-        `<div class="conv-meta"><span>${escapeHtml(formatConvTime(item.modified))}</span>${liveDot}</div>` +
+        `<div class="conv-title">${escapeHtml(displayTitle)}</div>` +
+        `<div class="conv-meta"><span>${escapeHtml(formatConvTime(item.modified))}</span>${statusDot}</div>` +
         (item.snippet ? `<div class="conv-snippet">${escapeHtml(item.snippet)}</div>` : "");
       return btn;
     }
 
     let shortTitlesPollTimer = null;
 
-    function upsertConversationTitle(convId, title, shortTitle) {
+    function upsertConversationTitle(convId, title, shortTitle, sidebarTitle) {
       if (!convId) return;
       const idx = state.conversations.findIndex((c) => c.id === convId);
       if (idx >= 0) {
         const item = state.conversations[idx];
         if (title) item.title = title;
         if (shortTitle) item.short_title = shortTitle;
+        if (sidebarTitle) item.sidebar_title = sidebarTitle;
       } else {
         state.conversations.unshift({
           id: convId,
@@ -3399,6 +3531,7 @@
           status: "active",
           title: title || convId.slice(0, 8),
           short_title: shortTitle || "",
+          sidebar_title: sidebarTitle || "",
           snippet: ""
         });
       }
@@ -3431,6 +3564,11 @@
           const dot = document.createElement("span");
           dot.className = "conv-running-dot";
           dot.setAttribute("aria-label", "Running");
+          btn.appendChild(dot);
+        } else if (isConvUnread(item.id)) {
+          const dot = document.createElement("span");
+          dot.className = "conv-unread-dot";
+          dot.setAttribute("aria-label", "Unread");
           btn.appendChild(dot);
         }
         const labelEl = document.createElement("span");
@@ -3481,16 +3619,43 @@
         if (seq !== allConvosSeq) return;
         state.conversations = Array.isArray(data.conversations) ? data.conversations : [];
         state.convosLoaded = true;
+        if (!state.seenModifiedInitialized) {
+          for (const item of state.conversations) {
+            if (item && item.id && item.modified) state.seenModified[item.id] = item.modified;
+          }
+          state.seenModifiedInitialized = state.conversations.length > 0;
+          saveUnreadState();
+        } else {
+          let unreadChanged = false;
+          for (const item of state.conversations) {
+            if (!item || !item.id || !item.modified || item.modified === "just now") continue;
+            const prevMod = state.seenModified[item.id];
+            if (item.id === state.convId) {
+              if (prevMod !== item.modified) {
+                state.seenModified[item.id] = item.modified;
+                unreadChanged = true;
+              }
+              if (state.unreadConvs.delete(item.id)) unreadChanged = true;
+            } else if (!isConvStreaming(item.id)) {
+              if (!prevMod || item.modified > prevMod) {
+                state.seenModified[item.id] = item.modified;
+                state.unreadConvs.add(item.id);
+                unreadChanged = true;
+              }
+            }
+          }
+          if (unreadChanged) saveUnreadState();
+        }
         try {
           localStorage.setItem(LS_KEYS.convosCache, JSON.stringify(state.conversations.slice(0, 200)));
         } catch (_) {}
         renderRecentConvos();
         if (!sidebarSearchQuery) renderSidebarList();
-        if (data.short_titles_pending && pollAttempt < 6) {
+        if (data.short_titles_pending && pollAttempt < 20) {
           shortTitlesPollTimer = setTimeout(() => {
             shortTitlesPollTimer = null;
             loadAllConversations(false, pollAttempt + 1);
-          }, 1800);
+          }, 2000);
         }
       } catch (err) {
         if (seq !== allConvosSeq) return;
@@ -3651,6 +3816,7 @@
       const existingSession = state.activeStreams.get(convId);
       if (existingSession) {
         state.convId = existingSession.convId;
+        markConvRead(state.convId);
         state.history = existingSession.history;
         state.pageIndex = Math.max(0, getPages().length - 1);
         state.modelManuallySet = false;
@@ -3688,6 +3854,7 @@
         detachCurrentSession();
         setStreaming(false);
         state.convId = data.id || convId;
+        markConvRead(state.convId);
         state.history = mergeUnrespondedTurns(Array.isArray(data.messages) ? data.messages : []);
         state.pageIndex = Math.max(0, getPages().length - 1);
         const convModel = (data.model || "").trim();
