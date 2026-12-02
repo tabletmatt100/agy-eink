@@ -596,14 +596,25 @@ RUN_RETENTION_SECONDS = 600
 class ChatRun:
     """Runs `agy` in a background thread so page refreshes/disconnects don't kill it."""
 
-    def __init__(self, cmd: list[str], cwd: str, conv_id: str = "", initial_prompt: str = "") -> None:
+    def __init__(
+        self,
+        cmd: list[str],
+        cwd: str,
+        first_prompt: str,
+        conv_id: str = "",
+        initial_prompt: str = "",
+    ) -> None:
         self.run_id = uuid.uuid4().hex
         self.cmd = cmd
         self.cwd = cwd
+        self.first_prompt = first_prompt
         self.conv_id = conv_id
         self.initial_prompt = initial_prompt
         self._title_triggered = False
         self.events: list[tuple[str, dict]] = []
+        self.pending_queue: list[dict[str, str]] = []
+        self.turn_index = 0
+        self.accepting_queue = True
         self.subscribers: set[queue.Queue] = set()
         self.lock = threading.Lock()
         self.done = False
@@ -645,17 +656,52 @@ class ChatRun:
                     ),
                 )
 
-    def _emit(self, event_name: str, payload: dict) -> None:
+    def _emit(self, event_name: str, payload: dict, record: bool = True) -> None:
         item = (event_name, payload)
         with self.lock:
-            self.events.append(item)
+            if record:
+                self.events.append(item)
             subs = list(self.subscribers)
         for q in subs:
             q.put(item)
 
+    def _reset_backlog_for_turn(self) -> None:
+        with self.lock:
+            base: list[tuple[str, dict]] = [
+                ("run", {"run_id": self.run_id, "conversation_id": self.conv_id}),
+            ]
+            if self.conv_id:
+                base.append(("init", {"conversation_id": self.conv_id, "run_id": self.run_id}))
+            self.events = base
+
+    def enqueue(self, text: str) -> dict[str, str] | None:
+        clean = (text or "").strip()
+        if not clean:
+            return None
+        with self.lock:
+            if self.done or self.stopped or not self.accepting_queue:
+                return None
+            item = {"id": uuid.uuid4().hex[:8], "text": clean}
+            self.pending_queue.append(item)
+            qlen = len(self.pending_queue)
+        self._emit(
+            "queued",
+            {
+                "run_id": self.run_id,
+                "conversation_id": self.conv_id,
+                "queue_id": item["id"],
+                "prompt": clean,
+                "queue_length": qlen,
+            },
+            record=False,
+        )
+        return item
+
     def _finish(self) -> None:
         with self.lock:
             self.done = True
+            self.accepting_queue = False
+            self.pending_queue.clear()
             self.finished_at = time.time()
             subs = list(self.subscribers)
         for q in subs:
@@ -664,6 +710,21 @@ class ChatRun:
     def subscribe(self, after_index: int = 0) -> tuple[list[tuple[str, dict]], queue.Queue | None]:
         with self.lock:
             backlog = list(self.events[after_index:])
+            if not self.done and self.pending_queue:
+                qlen = len(self.pending_queue)
+                for item in self.pending_queue:
+                    backlog.append(
+                        (
+                            "queued",
+                            {
+                                "run_id": self.run_id,
+                                "conversation_id": self.conv_id,
+                                "queue_id": item["id"],
+                                "prompt": item["text"],
+                                "queue_length": qlen,
+                            },
+                        )
+                    )
             if self.done:
                 return backlog, None
             q: queue.Queue = queue.Queue()
@@ -681,7 +742,14 @@ class ChatRun:
             if self.done:
                 return False
             self.stopped = True
+            self.accepting_queue = False
+            self.pending_queue.clear()
             proc = self.proc
+        if proc and proc.stdin and not proc.stdin.closed:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
         if proc and proc.poll() is None:
             try:
                 proc.terminate()
@@ -707,11 +775,17 @@ class ChatRun:
                 RUNS_BY_CONV[self.conv_id] = self
         threading.Thread(target=self._worker, daemon=True).start()
 
+    @staticmethod
+    def _write_user_message(proc: subprocess.Popen, content: str) -> None:
+        assert proc.stdin is not None
+        msg = {"event": "user", "message": {"content": content}}
+        proc.stdin.write(json.dumps(msg, ensure_ascii=False) + "\n")
+        proc.stdin.flush()
+
     def _worker(self) -> None:
         self._emit("run", {"run_id": self.run_id, "conversation_id": self.conv_id})
         seen_thinking_steps = {idx for idx, _ in read_transcript_thoughts(self.conv_id)} if self.conv_id else set()
         native_thinking_steps: set[int] = set()
-        result_payload: dict | None = None
 
         def emit_new_transcript_thoughts() -> None:
             if not self.conv_id:
@@ -740,6 +814,7 @@ class ChatRun:
             proc = subprocess.Popen(
                 self.cmd,
                 cwd=self.cwd,
+                stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -748,8 +823,16 @@ class ChatRun:
             with self.lock:
                 self.proc = proc
                 already_stopped = self.stopped
-            if already_stopped and proc.poll() is None:
-                proc.terminate()
+            if already_stopped:
+                if proc.stdin and not proc.stdin.closed:
+                    try:
+                        proc.stdin.close()
+                    except OSError:
+                        pass
+                if proc.poll() is None:
+                    proc.terminate()
+            else:
+                self._write_user_message(proc, self.first_prompt)
 
             assert proc.stdout is not None
             for line in proc.stdout:
@@ -793,20 +876,59 @@ class ChatRun:
                     cid = res.get("conversation_id", "")
                     if cid:
                         self._register_conv(cid)
+                    emit_new_transcript_thoughts()
+                    with self.lock:
+                        if not self.stopped and self.pending_queue:
+                            next_item = self.pending_queue.pop(0)
+                            remaining = len(self.pending_queue)
+                        else:
+                            next_item = None
+                            remaining = 0
+                            self.accepting_queue = False
                     result_payload = {
                         "conversation_id": cid or self.conv_id,
                         "status": res.get("status", ""),
                         "response": res.get("response", ""),
                         "duration_seconds": res.get("duration_seconds"),
+                        "turn_index": self.turn_index,
+                        "has_more": next_item is not None,
                     }
+                    if not self.stopped:
+                        self._emit("done", result_payload)
+                    if next_item is not None:
+                        self.turn_index += 1
+                        self._reset_backlog_for_turn()
+                        self._emit(
+                            "turn_start",
+                            {
+                                "run_id": self.run_id,
+                                "conversation_id": self.conv_id,
+                                "turn_index": self.turn_index,
+                                "queue_id": next_item["id"],
+                                "prompt": next_item["text"],
+                                "remaining_queue": remaining,
+                            },
+                            record=False,
+                        )
+                        try:
+                            self._write_user_message(proc, next_item["text"])
+                        except OSError:
+                            with self.lock:
+                                self.accepting_queue = False
+                                self.pending_queue.clear()
+                            break
+                    else:
+                        if proc.stdin and not proc.stdin.closed:
+                            try:
+                                proc.stdin.close()
+                            except OSError:
+                                pass
 
             rc = proc.wait()
             emit_new_transcript_thoughts()
             if self.stopped:
                 self._emit("stopped", {"run_id": self.run_id, "conversation_id": self.conv_id})
             else:
-                if result_payload is not None:
-                    self._emit("done", result_payload)
                 if rc != 0:
                     stderr_text = proc.stderr.read().strip() if proc.stderr else ""
                     self._emit("error", {"error": stderr_text or f"agy exited with code {rc}"})
@@ -815,6 +937,11 @@ class ChatRun:
         except Exception as exc:
             self._emit("error", {"error": str(exc)})
         finally:
+            if proc and proc.stdin and not proc.stdin.closed:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
             self._finish()
 
 
@@ -1080,6 +1207,42 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "stopped": stopped, "run_id": run.run_id})
             return
 
+        if path.startswith("/runs/") and path.endswith("/queue"):
+            ident = path[len("/runs/") : -len("/queue")].strip("/")
+            run = get_run(ident)
+            if run is None:
+                self._send_json(404, {"error": "Run not found"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length) if length > 0 else b"{}"
+                data = json.loads(raw.decode("utf-8"))
+            except Exception as exc:
+                self._send_json(400, {"error": f"Invalid JSON: {exc}"})
+                return
+            prompt = (data.get("prompt") or "").strip()
+            if not prompt:
+                self._send_json(400, {"error": "Missing prompt"})
+                return
+            item = run.enqueue(prompt)
+            if item is None:
+                self._send_json(
+                    409,
+                    {"ok": False, "queued": False, "error": "Run is not accepting queued messages"},
+                )
+                return
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "queued": True,
+                    "run_id": run.run_id,
+                    "conversation_id": run.conv_id,
+                    "queue_id": item["id"],
+                },
+            )
+            return
+
         if path != "/chat":
             self._send_json(404, {"error": "Not found"})
             return
@@ -1104,6 +1267,8 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
 
         cmd = [
             "agy",
+            "--input-format",
+            "stream-json",
             "--output-format",
             "stream-json",
             "--mode",
@@ -1122,10 +1287,15 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
                 "and whitespace instead of heavy black borders.]\n\n"
                 + prompt
             )
-        cmd.append(f"-p={effective_prompt}")
 
         cleanup_old_runs()
-        run = ChatRun(cmd=cmd, cwd=cwd, conv_id=conv_id, initial_prompt="" if conv_id else prompt)
+        run = ChatRun(
+            cmd=cmd,
+            cwd=cwd,
+            first_prompt=effective_prompt,
+            conv_id=conv_id,
+            initial_prompt="" if conv_id else prompt,
+        )
         run.start()
         self._stream_run(run)
 
