@@ -444,13 +444,61 @@
       gap: 10px;
     }
 
-    #offline-banner code {
+    #offline-banner code,
+    #auth-banner code {
       font-family: var(--font-mono);
       font-size: 12px;
       background: var(--bg);
       padding: 2px 5px;
       border-radius: 4px;
       color: var(--fg);
+    }
+
+    #auth-banner {
+      display: none;
+      padding: 10px 14px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--divider);
+      font-size: 13px;
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+
+    #auth-banner.show {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    #auth-banner .auth-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+
+    #auth-token-input {
+      flex: 1;
+      min-width: 0;
+      font-family: var(--font-mono);
+      font-size: 13px;
+      padding: 6px 8px;
+      background: var(--bg);
+      color: var(--fg);
+      border: 1px solid var(--border-soft);
+      border-radius: 4px;
+    }
+
+    #auth-token-save {
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 4px;
+      font-size: 13px;
+      font-weight: 600;
+      background: var(--fg);
+      color: var(--bg);
+      border: none;
+      cursor: pointer;
+      flex-shrink: 0;
     }
 
     /* Messages area */
@@ -1155,6 +1203,14 @@
       </button>
     </div>
 
+    <div id="auth-banner">
+      <div id="auth-msg">Bridge token required. Run <code>~/agy-eink/ensure-bridge.sh token</code></div>
+      <form id="auth-form" class="auth-row">
+        <input id="auth-token-input" type="password" placeholder="Paste bridge token..." autocomplete="off" spellcheck="false" />
+        <button id="auth-token-save" type="submit">Save</button>
+      </form>
+    </div>
+
     <div class="nav-bar">
       <div id="paginator" class="paginator">
         <button id="prev-page" class="icon-btn" type="button" aria-label="Previous page" title="Previous page">
@@ -1181,6 +1237,7 @@
   <script>
     const LS_KEYS = {
       bridge: "agy_eink_bridge_url",
+      token: "agy_eink_token",
       cwd: "agy_eink_cwd",
       convId: "agy_eink_conv_id",
       activeRun: "agy_eink_active_run",
@@ -1206,6 +1263,9 @@
       newBtn: document.getElementById("new-btn"),
       offlineBanner: document.getElementById("offline-banner"),
       retryBtn: document.getElementById("retry-btn"),
+      authBanner: document.getElementById("auth-banner"),
+      authForm: document.getElementById("auth-form"),
+      authTokenInput: document.getElementById("auth-token-input"),
       messages: document.getElementById("messages"),
       paginator: document.getElementById("paginator"),
       prevPage: document.getElementById("prev-page"),
@@ -1217,8 +1277,23 @@
       sendBtn: document.getElementById("send-btn")
     };
 
+    (function absorbHashToken() {
+      const hash = window.location.hash || "";
+      const m = hash.match(/(?:^#|&)token=([^&]+)/);
+      if (m && m[1]) {
+        try {
+          const tok = decodeURIComponent(m[1]).trim();
+          if (tok) localStorage.setItem(LS_KEYS.token, tok);
+        } catch (_) {}
+        try {
+          history.replaceState(null, "", window.location.pathname + window.location.search);
+        } catch (_) {}
+      }
+    })();
+
     const state = {
       bridgeUrl: localStorage.getItem(LS_KEYS.bridge) || "http://127.0.0.1:8765",
+      token: localStorage.getItem(LS_KEYS.token) || "",
       cwd: localStorage.getItem(LS_KEYS.cwd) || "",
       convId: localStorage.getItem(LS_KEYS.convId) || "",
       viewMode: localStorage.getItem(LS_KEYS.viewMode) === "scroll" ? "scroll" : "paged",
@@ -1232,6 +1307,32 @@
       serverActiveRuns: new Map(),
       currentSession: null
     };
+
+    function apiHeaders(extra = {}) {
+      const headers = { ...extra };
+      if (state.token) {
+        headers.Authorization = "Bearer " + state.token;
+      }
+      return headers;
+    }
+
+    function showAuthBanner() {
+      els.offlineBanner.classList.remove("show");
+      els.authBanner.classList.add("show");
+      els.errorDot.classList.add("show");
+    }
+
+    if (els.authForm) {
+      els.authForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const tok = (els.authTokenInput.value || "").trim();
+        if (!tok) return;
+        state.token = tok;
+        try { localStorage.setItem(LS_KEYS.token, tok); } catch (_) {}
+        els.authTokenInput.value = "";
+        checkHealth();
+      });
+    }
 
     function getSavedActiveRun() {
       try {
@@ -1929,12 +2030,17 @@
     async function checkHealth() {
       const url = state.bridgeUrl.replace(/\/+$/, "") + "/health";
       try {
-        const res = await fetch(url, { method: "GET" });
+        const res = await fetch(url, { method: "GET", headers: apiHeaders() });
+        if (res.status === 401) {
+          showAuthBanner();
+          return false;
+        }
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
         if (data.ok) {
           els.errorDot.classList.remove("show");
           els.offlineBanner.classList.remove("show");
+          els.authBanner.classList.remove("show");
           const runs = Array.isArray(data.active_runs) ? data.active_runs : [];
           state.serverActiveRuns.clear();
           for (const r of runs) {
@@ -2104,7 +2210,10 @@
       const ident = session.runId || session.convId;
       if (ident) {
         const base = state.bridgeUrl.replace(/\/+$/, "");
-        fetch(`${base}/runs/${encodeURIComponent(ident)}/stop`, { method: "POST" }).catch(() => {});
+        fetch(`${base}/runs/${encodeURIComponent(ident)}/stop`, {
+          method: "POST",
+          headers: apiHeaders()
+        }).catch(() => {});
       }
       if (session.abortController) {
         session.abortController.abort();
@@ -2268,7 +2377,6 @@
         if (dom.bodyEl) {
           dom.bodyEl.innerHTML = renderMarkdown(botMsg.text, finalRender);
         }
-        window.scrollTo(0, document.body.scrollHeight);
       };
 
       const scheduleRender = () => {
@@ -2409,7 +2517,6 @@
           listEl.appendChild(nextEl);
         }
         updateToolsGroupSummary(groupEl, botMsg.tools);
-        window.scrollTo(0, document.body.scrollHeight);
       };
 
       state.activeStreams.set(session.key, session);
@@ -2433,6 +2540,10 @@
           signal: session.abortController.signal
         });
 
+        if (res.status === 401) {
+          showAuthBanner();
+          throw new Error("Bridge token required (HTTP 401)");
+        }
         if (res.status === 404 && initialRunId) {
           missingRun404 = true;
           clearActiveRun(initialRunId);
@@ -2612,7 +2723,7 @@
         initialConvId: convId || state.convId,
         initialRunId: runId,
         url: `${base}/runs/${encodeURIComponent(runId)}/stream`,
-        fetchOptions: { method: "GET" }
+        fetchOptions: { method: "GET", headers: apiHeaders() }
       });
     }
 
@@ -2678,7 +2789,7 @@
         url,
         fetchOptions: {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: apiHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({
             prompt: text,
             conversation_id: initialConvId,
@@ -2876,7 +2987,11 @@
       }
       const base = state.bridgeUrl.replace(/\/+$/, "");
       try {
-        const res = await fetch(`${base}/conversations?limit=200`, { method: "GET" });
+        const res = await fetch(`${base}/conversations?limit=200`, { method: "GET", headers: apiHeaders() });
+        if (res.status === 401) {
+          showAuthBanner();
+          return;
+        }
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
         if (seq !== allConvosSeq) return;
@@ -2920,7 +3035,11 @@
       const base = state.bridgeUrl.replace(/\/+$/, "");
       const url = `${base}/conversations?limit=50&q=${encodeURIComponent(query)}`;
       try {
-        const res = await fetch(url, { method: "GET" });
+        const res = await fetch(url, { method: "GET", headers: apiHeaders() });
+        if (res.status === 401) {
+          showAuthBanner();
+          return;
+        }
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
         if (seq !== searchSeq) return;
@@ -3047,7 +3166,11 @@
         els.sidebarList.innerHTML = '<div class="search-empty">Loading conversation...</div>';
       }
       try {
-        const res = await fetch(`${base}/conversations/${encodeURIComponent(convId)}`, { method: "GET" });
+        const res = await fetch(`${base}/conversations/${encodeURIComponent(convId)}`, { method: "GET", headers: apiHeaders() });
+        if (res.status === 401) {
+          showAuthBanner();
+          return;
+        }
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
         if (seq !== loadConvSeq) return;

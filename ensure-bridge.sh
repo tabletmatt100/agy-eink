@@ -77,8 +77,17 @@ case "${1:-start}" in
       exit 1
     fi
     ;;
+  token)
+    TOKEN_FILE="$CACHE_DIR/agy-eink-token"
+    if [ ! -f "$TOKEN_FILE" ]; then
+      python3 -c "import sys; sys.path.insert(0, '$HOME/agy-eink'); import bridge; print(bridge.load_or_create_token())" >/dev/null
+    fi
+    tok=$(cat "$TOKEN_FILE" 2>/dev/null)
+    echo "Token: $tok"
+    echo "Pair URL: https://tabletmatt100.github.io/agy-eink/#token=$tok"
+    ;;
   *)
-    echo "Usage: $0 {start|stop|restart|status}"
+    echo "Usage: $0 {start|stop|restart|status|token}"
     exit 1
     ;;
 esac

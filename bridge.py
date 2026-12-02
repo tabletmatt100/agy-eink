@@ -8,10 +8,12 @@ Usage:
 """
 
 import argparse
+import hmac
 import json
 import os
 import queue
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -29,7 +31,11 @@ APP_DIR = Path(__file__).resolve().parent
 DEFAULT_CWD = os.getcwd()
 BRAIN_DIR = Path.home() / ".gemini" / "antigravity-cli" / "brain"
 SHORT_TITLES_CACHE_PATH = Path.home() / ".cache" / "agy-eink-short-titles.json"
+TOKEN_PATH = Path.home() / ".cache" / "agy-eink-token"
 SECRETS_PATH = Path.home() / ".secrets"
+DEFAULT_ALLOWED_ORIGINS = {
+    "https://tabletmatt100.github.io",
+}
 GEMINI_MODELS = ("gemini-flash-lite-latest", "gemini-2.5-flash-lite", "gemini-flash-latest")
 UNTITLED_VALUES = {"", "(untitled)", "untitled"}
 
@@ -856,21 +862,73 @@ def list_active_runs() -> list[dict]:
         ]
 
 
+def load_or_create_token(explicit_token: str = "") -> str:
+    tok = (explicit_token or os.environ.get("AGY_EINK_TOKEN") or "").strip()
+    if tok:
+        return tok
+    if TOKEN_PATH.is_file():
+        try:
+            existing = TOKEN_PATH.read_text(encoding="utf-8").strip()
+            if existing:
+                return existing
+        except Exception:
+            pass
+    tok = secrets.token_hex(32)
+    TOKEN_PATH.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(TOKEN_PATH), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(tok + "\n")
+    try:
+        os.chmod(TOKEN_PATH, 0o600)
+    except OSError:
+        pass
+    return tok
+
+
 def send_cors_headers(handler: BaseHTTPRequestHandler) -> None:
-    origin = handler.headers.get("Origin") or "*"
-    handler.send_header("Access-Control-Allow-Origin", origin)
-    handler.send_header("Vary", "Origin")
-    handler.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-    handler.send_header("Access-Control-Allow-Headers", "Content-Type")
-    handler.send_header("Access-Control-Allow-Private-Network", "true")
+    origin = (handler.headers.get("Origin") or "").strip()
+    allowed = getattr(handler, "allowed_origins", DEFAULT_ALLOWED_ORIGINS)
+    if origin and origin in allowed:
+        handler.send_header("Access-Control-Allow-Origin", origin)
+        handler.send_header("Vary", "Origin")
+        handler.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        handler.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        handler.send_header("Access-Control-Allow-Private-Network", "true")
 
 
 class AgyBridgeHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     default_cwd = DEFAULT_CWD
+    auth_token = ""
+    allowed_origins = set(DEFAULT_ALLOWED_ORIGINS)
 
     def log_message(self, fmt: str, *args) -> None:
         sys.stderr.write(f"[agy-bridge] {self.address_string()} - {fmt % args}\n")
+
+    def _is_origin_allowed(self) -> bool:
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return True
+        return origin in self.allowed_origins
+
+    def _is_authorized(self) -> bool:
+        if not self.auth_token:
+            return True
+        auth = (self.headers.get("Authorization") or "").strip()
+        if auth.lower().startswith("bearer "):
+            provided = auth[7:].strip()
+            if provided and hmac.compare_digest(provided, self.auth_token):
+                return True
+        return False
+
+    def _require_origin_and_auth(self, require_auth: bool = True) -> bool:
+        if not self._is_origin_allowed():
+            self._send_json(403, {"error": "Origin not allowed"})
+            return False
+        if require_auth and not self._is_authorized():
+            self._send_json(401, {"error": "Unauthorized", "auth_required": True})
+            return False
+        return True
 
     def _send_json(self, status: int, payload: dict) -> None:
         body = json.dumps(payload).encode("utf-8")
@@ -882,6 +940,9 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_OPTIONS(self) -> None:
+        if not self._is_origin_allowed():
+            self._send_json(403, {"error": "Origin not allowed"})
+            return
         self.send_response(204)
         send_cors_headers(self)
         self.send_header("Content-Length", "0")
@@ -890,6 +951,25 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
+
+        if path in ("/", "/index.html"):
+            if not self._require_origin_and_auth(require_auth=False):
+                return
+            index_file = APP_DIR / "index.html"
+            if index_file.exists():
+                body = index_file.read_bytes()
+                self.send_response(200)
+                send_cors_headers(self)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self._send_json(404, {"error": "Not found"})
+            return
+
+        if not self._require_origin_and_auth(require_auth=True):
+            return
 
         if path == "/health":
             self._send_json(
@@ -940,18 +1020,6 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
             self._send_json(200, conv)
             return
 
-        if path in ("/", "/index.html"):
-            index_file = APP_DIR / "index.html"
-            if index_file.exists():
-                body = index_file.read_bytes()
-                self.send_response(200)
-                send_cors_headers(self)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                return
-
         self._send_json(404, {"error": "Not found"})
 
     def _stream_run(self, run: ChatRun) -> None:
@@ -997,6 +1065,9 @@ class AgyBridgeHandler(BaseHTTPRequestHandler):
             run.unsubscribe(q)
 
     def do_POST(self) -> None:
+        if not self._require_origin_and_auth(require_auth=True):
+            return
+
         path = urlparse(self.path).path
 
         if path.startswith("/runs/") and path.endswith("/stop"):
@@ -1064,11 +1135,27 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
     parser.add_argument("--cwd", default=os.path.expanduser("~"), help="Default working directory")
+    parser.add_argument("--token", default="", help="API bearer token (defaults to ~/.cache/agy-eink-token)")
+    parser.add_argument(
+        "--allow-origin",
+        action="append",
+        default=[],
+        help="Additional allowed CORS origin (repeatable)",
+    )
     args = parser.parse_args()
 
     AgyBridgeHandler.default_cwd = os.path.abspath(os.path.expanduser(args.cwd))
+    AgyBridgeHandler.auth_token = load_or_create_token(args.token)
+    AgyBridgeHandler.allowed_origins = set(DEFAULT_ALLOWED_ORIGINS) | {
+        f"http://127.0.0.1:{args.port}",
+        f"http://localhost:{args.port}",
+        *(o.strip().rstrip("/") for o in args.allow_origin if o and o.strip()),
+    }
     server = ThreadingHTTPServer((args.host, args.port), AgyBridgeHandler)
-    print(f"agy-eink bridge listening on http://{args.host}:{args.port} (cwd: {AgyBridgeHandler.default_cwd})")
+    print(
+        f"agy-eink bridge listening on http://{args.host}:{args.port} "
+        f"(cwd: {AgyBridgeHandler.default_cwd}, token: {TOKEN_PATH})"
+    )
     try:
         server.serve_forever()
     except KeyboardInterrupt:
